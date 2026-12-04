@@ -77,6 +77,8 @@ export function createWebhooksRouter(deps: {
 
       if (created) {
         // Fire-and-forget: async processing must never block the acknowledgment.
+        // The recovery sweep (worker) re-enqueues any event whose hand-off
+        // failed or whose job was lost — bounded, recorded, never silent.
         if (deps.enqueue) {
           void deps
             .enqueue({
@@ -87,10 +89,17 @@ export function createWebhooksRouter(deps: {
                 integrationId: record.id,
               },
             })
+            .then(() =>
+              deps.db.webhookEvents.markEnqueued(webhookEvent.id, new Date(), 1),
+            )
             .catch((err: unknown) => {
               getLogger().warn(
                 { err: (err as Error).message, webhookEventId: webhookEvent.id },
-                "webhook enqueue failed (will not be retried here)",
+                "webhook enqueue failed (recovery sweep will retry it)",
+              );
+              void deps.db.webhookEvents.recordError(
+                webhookEvent.id,
+                `enqueue failed: ${err instanceof Error ? err.message : String(err)}`,
               );
             });
         }

@@ -12,7 +12,7 @@ import { requirePermission } from "./middleware/authorize";
 import { Db } from "./repos";
 import { TokenService } from "./security/tokens";
 import { EncryptedSecretStore } from "./security/secretStore";
-import { connectorRegistry, HttpClient } from "@premortem/connectors";
+import { connectorRegistry, createGuardedHttpClient, HttpClient } from "@premortem/connectors";
 import { AuditService } from "./services/auditService";
 import { AuthService } from "./services/authService";
 import { UserService } from "./services/userService";
@@ -23,6 +23,15 @@ import { PlatformService } from "./services/platformService";
 import { IntegrationService } from "./services/integrationService";
 import { PipelineService } from "./services/pipelineService";
 import { ExecutionService } from "./services/executionService";
+import { SecurityScanService } from "./services/securityScanService";
+import { SecurityFindingService } from "./services/securityFindingService";
+import { SecurityPolicyService } from "./services/securityPolicyService";
+import { SecurityWorkspaceService } from "./services/securityWorkspaceService";
+import {
+  EmailDeliveryProvider,
+  HttpEmailProvider,
+  SecurityNotificationService,
+} from "./services/notificationService";
 import { EnqueueJob } from "./queue";
 import { createAuthRouter } from "./routes/auth";
 import { createUsersRouter } from "./routes/users";
@@ -32,6 +41,13 @@ import { createIntegrationsRouter } from "./routes/integrations";
 import { createPipelinesRouter } from "./routes/pipelines";
 import { createExecutionsRouter } from "./routes/executions";
 import { createWebhooksRouter } from "./routes/webhooks";
+import { createSecurityScansRouter } from "./routes/securityScans";
+import { createSecurityFindingsRouter } from "./routes/securityFindings";
+import { createSecurityPoliciesRouter } from "./routes/securityPolicies";
+import { createSecurityNotificationsRouter } from "./routes/securityNotifications";
+import { createSecurityProductsRouter } from "./routes/securityProducts";
+import { createSecurityEngagementsRouter } from "./routes/securityEngagements";
+import { createSecurityReportRouter } from "./routes/securityReport";
 import { createAuditRouter } from "./routes/audit";
 import { createSettingsRouter } from "./routes/settings";
 import { createMeRouter } from "./routes/me";
@@ -49,6 +65,11 @@ export interface AppServices {
   integrations: IntegrationService;
   pipelines: PipelineService;
   executions: ExecutionService;
+  securityScans: SecurityScanService;
+  securityFindings: SecurityFindingService;
+  securityPolicies: SecurityPolicyService;
+  securityWorkspace: SecurityWorkspaceService;
+  notifications: SecurityNotificationService;
 }
 
 export interface AppDeps {
@@ -76,6 +97,34 @@ export function createApp(deps: AppDeps): { app: Express; services: AppServices 
     audit,
     deps.httpFactory,
   );
+  // B7: the notification outbox service with the configurable email provider.
+  // When NOTIFICATION_PROVIDER_URL is unset, the provider is absent and
+  // delivery attempts terminate FAILED — never faked as delivered.
+  let emailProvider: EmailDeliveryProvider | undefined;
+  if (config.NOTIFICATION_PROVIDER_URL) {
+    const hostname = new URL(config.NOTIFICATION_PROVIDER_URL).hostname;
+    const http: HttpClient =
+      deps.httpFactory?.() ??
+      createGuardedHttpClient({
+        allowlist: [hostname],
+        allowLocalhost: !config.isProduction,
+      });
+    emailProvider = new HttpEmailProvider(
+      http,
+      config.NOTIFICATION_PROVIDER_URL,
+      config.NOTIFICATION_PROVIDER_TOKEN,
+    );
+  }
+  const notifications = new SecurityNotificationService(
+    db,
+    audit,
+    emailProvider,
+    deps.enqueue,
+    config.NOTIFICATION_FROM_EMAIL,
+  );
+  const securityScans = new SecurityScanService(db, audit, deps.enqueue, notifications);
+  const securityPolicies = new SecurityPolicyService(db, audit);
+  const securityWorkspace = new SecurityWorkspaceService(db, audit);
   const services: AppServices = {
     audit,
     auth: new AuthService(db, tokens, config, audit),
@@ -86,7 +135,12 @@ export function createApp(deps: AppDeps): { app: Express; services: AppServices 
     platform: new PlatformService(db),
     integrations,
     pipelines: new PipelineService(db, audit),
-    executions: new ExecutionService(db, integrations, audit, deps.enqueue),
+    securityScans,
+    executions: new ExecutionService(db, integrations, audit, securityScans, securityPolicies, deps.enqueue, notifications),
+    securityFindings: new SecurityFindingService(db, audit, notifications),
+    securityPolicies,
+    securityWorkspace,
+    notifications,
   };
 
   const app = express();
@@ -159,7 +213,7 @@ export function createApp(deps: AppDeps): { app: Express; services: AppServices 
   );
   app.use(
     "/api/v1/integrations",
-    createIntegrationsRouter({ integrations: services.integrations, audit }),
+    createIntegrationsRouter({ integrations: services.integrations, audit, db }),
   );
   app.use(
     "/api/v1/pipelines",
@@ -168,6 +222,34 @@ export function createApp(deps: AppDeps): { app: Express; services: AppServices 
   app.use(
     "/api/v1",
     createExecutionsRouter({ executions: services.executions, audit }),
+  );
+  app.use(
+    "/api/v1",
+    createSecurityScansRouter({ securityScans: services.securityScans, audit }),
+  );
+  app.use(
+    "/api/v1",
+    createSecurityFindingsRouter({ securityFindings: services.securityFindings, audit }),
+  );
+  app.use(
+    "/api/v1",
+    createSecurityPoliciesRouter({ securityPolicies: services.securityPolicies, audit }),
+  );
+  app.use(
+    "/api/v1",
+    createSecurityNotificationsRouter({ notifications: services.notifications, audit }),
+  );
+  app.use(
+    "/api/v1",
+    createSecurityProductsRouter({ workspace: services.securityWorkspace, audit }),
+  );
+  app.use(
+    "/api/v1",
+    createSecurityEngagementsRouter({ workspace: services.securityWorkspace, audit }),
+  );
+  app.use(
+    "/api/v1",
+    createSecurityReportRouter({ workspace: services.securityWorkspace, audit }),
   );
   app.use("/api/v1/audit", createAuditRouter({ audit }));
   app.use(

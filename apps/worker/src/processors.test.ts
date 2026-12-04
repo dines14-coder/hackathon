@@ -3,10 +3,15 @@ import type { Job } from "bullmq";
 import {
   EnqueueJob,
   ExecutionService,
+  SecurityFindingService,
+  SecurityNotificationService,
+  SecurityScanService,
   WorkerSupport,
 } from "@premortem/api/worker-support";
+import type { SecretStore } from "@premortem/api/worker-support";
 import { ConnectorError } from "@premortem/connectors";
 import { WebhookEventStatus } from "@premortem/shared";
+import { notificationDeliveryProcessor } from "./notificationDeliveryProcessor";
 import {
   CI_POLL_DELAY_MS,
   ciEventsProcessor,
@@ -32,6 +37,7 @@ function stubSupport(overrides: {
       webhookEvents: {
         findById: vi.fn(),
         markStatus: vi.fn(),
+        recordError: vi.fn(),
         ...overrides.webhookEvents,
       },
     } as unknown as WorkerSupport["db"],
@@ -40,6 +46,21 @@ function stubSupport(overrides: {
       sync: vi.fn(),
       ...overrides.executions,
     } as unknown as ExecutionService,
+    securityScans: {
+      markStarted: vi.fn(),
+      complete: vi.fn(),
+      markFailed: vi.fn(),
+    } as unknown as SecurityScanService,
+    securityFindings: {
+      ingest: vi.fn(),
+    } as unknown as SecurityFindingService,
+    notifications: {
+      deliver: vi.fn(),
+      get: vi.fn(),
+    } as unknown as SecurityNotificationService,
+    secrets: {
+      get: vi.fn(),
+    } as unknown as SecretStore,
     enqueue: vi.fn() as unknown as EnqueueJob,
   };
 }
@@ -83,6 +104,20 @@ describe("ciEventsProcessor", () => {
     expect(support.enqueue).not.toHaveBeenCalled();
   });
 
+  it("keeps polling while a cancellation is awaiting provider confirmation", async () => {
+    const support = stubSupport({
+      executions: {
+        sync: vi.fn().mockResolvedValue({ status: "CANCELLING" }),
+      } as unknown as Partial<ExecutionService>,
+    });
+    await ciEventsProcessor(support, jobOf({ tenantId: "t1", executionId: "e1", pollCount: 5 }));
+    expect(support.enqueue).toHaveBeenCalledWith({
+      queue: "ci-events",
+      data: { tenantId: "t1", executionId: "e1", pollCount: 6 },
+      delayMs: CI_POLL_DELAY_MS,
+    });
+  });
+
   it("stops polling at the sync window cap", async () => {
     const support = stubSupport({
       executions: {
@@ -123,10 +158,32 @@ describe("scmProcessingProcessor", () => {
         eventType: "push",
         integrationId: "integration-1",
         metadata: webhookEvent.metadata,
+        sourceEventId: "webhook-1",
       },
       expect.objectContaining({ id: "system" }),
     );
     expect(markStatus).toHaveBeenNthCalledWith(2, "webhook-1", "PROCESSED");
+  });
+
+  it("refuses jobs whose tenant/integration does not match the persisted event", async () => {
+    const findById = vi.fn().mockResolvedValue(webhookEvent);
+    const markStatus = vi.fn();
+    const recordError = vi.fn();
+    const support = stubSupport({
+      webhookEvents: { findById, markStatus, recordError },
+    });
+
+    await scmProcessingProcessor(
+      support,
+      jobOf({ webhookEventId: "webhook-1", tenantId: "other-tenant", integrationId: "integration-1" }),
+    );
+
+    expect(markStatus).toHaveBeenCalledWith("webhook-1", "FAILED");
+    expect(recordError).toHaveBeenCalledWith(
+      "webhook-1",
+      expect.stringContaining("mismatch"),
+    );
+    expect(support.executions.triggerFromWebhook).not.toHaveBeenCalled();
   });
 
   it("is idempotent for already-processed events", async () => {
@@ -173,7 +230,7 @@ describe("scmProcessingProcessor", () => {
     await expect(
       scmProcessingProcessor(
         support,
-        jobOf({ webhookEventId: "webhook-1", tenantId: "t1", integrationId: "i1" }),
+        jobOf({ webhookEventId: "webhook-1", tenantId: "tenant-1", integrationId: "integration-1" }),
       ),
     ).rejects.toThrow(/slow down/);
     // Retryable: the event stays VERIFIED for the next attempt.
@@ -195,7 +252,7 @@ describe("scmProcessingProcessor", () => {
     await expect(
       scmProcessingProcessor(
         support,
-        jobOf({ webhookEventId: "webhook-1", tenantId: "t1", integrationId: "i1" }),
+        jobOf({ webhookEventId: "webhook-1", tenantId: "tenant-1", integrationId: "integration-1" }),
       ),
     ).resolves.toBeUndefined();
     expect(markStatus).toHaveBeenCalledWith("webhook-1", "FAILED");
@@ -209,8 +266,55 @@ describe("scmProcessingProcessor", () => {
   });
 });
 
+describe("notificationDeliveryProcessor", () => {
+  it("verifies tenant ownership, then drives one bounded delivery attempt", async () => {
+    const deliver = vi.fn().mockResolvedValue(undefined);
+    const get = vi.fn().mockResolvedValue({
+      id: "n1",
+      tenantId: "tenant-1",
+      status: "PENDING",
+    });
+    const support = stubSupport({});
+    support.notifications = { deliver, get } as unknown as SecurityNotificationService;
+
+    await notificationDeliveryProcessor(
+      support,
+      jobOf({ notificationId: "n1", tenantId: "tenant-1" }),
+    );
+
+    expect(get).toHaveBeenCalledWith("tenant-1", "n1");
+    expect(deliver).toHaveBeenCalledWith("n1");
+  });
+
+  it("refuses entries that are not visible to the job tenant", async () => {
+    const deliver = vi.fn();
+    const get = vi.fn().mockResolvedValue(null);
+    const support = stubSupport({});
+    support.notifications = { deliver, get } as unknown as SecurityNotificationService;
+
+    await notificationDeliveryProcessor(
+      support,
+      jobOf({ notificationId: "n1", tenantId: "other-tenant" }),
+    );
+
+    expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it("rejects jobs missing the tenant-scoped payload", async () => {
+    await expect(
+      notificationDeliveryProcessor(stubSupport({}), jobOf({ notificationId: "n1" })),
+    ).rejects.toThrow(/notificationId\/tenantId/);
+  });
+});
+
 describe("processedQueueNames", () => {
-  it("lists exactly the Phase 2 wired queues", () => {
-    expect(processedQueueNames().sort()).toEqual(["ci-events", "scm-processing"]);
+  it("lists exactly the wired queues", () => {
+    expect(processedQueueNames().sort()).toEqual([
+      "ci-events",
+      "notification-delivery",
+      "scan-ingestion",
+      "scm-processing",
+      "security-scans",
+    ]);
   });
 });

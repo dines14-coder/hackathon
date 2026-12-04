@@ -16,6 +16,14 @@ import {
   ProjectMembershipRecord,
   ProjectRecord,
   SecretRecord,
+  SecurityEngagementRecord,
+  SecurityFindingHistoryEntry,
+  SecurityFindingRecord,
+  SecurityNotificationRecord,
+  SecurityPolicyRecord,
+  SecurityProductRecord,
+  SecurityScanArtifactRecord,
+  SecurityScanRecord,
   SessionRecord,
   TenantRecord,
   UserRecord,
@@ -36,6 +44,13 @@ import {
   ProjectMembershipModel,
   ProjectModel,
   SecretModel,
+  SecurityEngagementModel,
+  SecurityFindingModel,
+  SecurityNotificationModel,
+  SecurityPolicyModel,
+  SecurityProductModel,
+  SecurityScanArtifactModel,
+  SecurityScanModel,
   SessionModel,
   SystemStateModel,
   TenantModel,
@@ -309,9 +324,15 @@ function toPipelineExecution(doc: Doc): PipelineExecutionRecord {
     commitSha: o.commitSha as string | undefined,
     branch: o.branch as string | undefined,
     environmentId: o.environmentId as string | undefined,
+    projectId: o.projectId ? String(o.projectId) : undefined,
     externalRef: (o.externalRef ?? undefined) as PipelineExecutionRecord["externalRef"],
     stageStatuses: (o.stageStatuses ?? {}) as PipelineExecutionRecord["stageStatuses"],
     stageDetails: (o.stageDetails ?? []) as PipelineExecutionRecord["stageDetails"],
+    definitionSnapshot: (o.definitionSnapshot ?? undefined) as PipelineExecutionRecord["definitionSnapshot"],
+    sourceEventId: o.sourceEventId as string | undefined,
+    cancelRequestedAt: o.cancelRequestedAt as Date | undefined,
+    recoveryAttempts: (o.recoveryAttempts ?? 0) as number,
+    inputs: (o.inputs ?? undefined) as Record<string, string> | undefined,
     error: o.error as string | undefined,
     startedAt: o.startedAt as Date | undefined,
     endedAt: o.endedAt as Date | undefined,
@@ -333,6 +354,159 @@ function toWebhookEvent(doc: Doc): WebhookEventRecord {
     metadata: (o.metadata ?? undefined) as WebhookEventRecord["metadata"],
     createdAt: o.createdAt as Date,
     processedAt: o.processedAt as Date | undefined,
+    enqueuedAt: o.enqueuedAt as Date | undefined,
+    enqueueAttempts: (o.enqueueAttempts ?? 0) as number,
+    error: o.error as string | undefined,
+  };
+}
+
+function toSecurityScan(doc: Doc): SecurityScanRecord {
+  const o = strip(doc) as Record<string, unknown>;
+  return {
+    id: rid(doc),
+    tenantId: String(o.tenantId),
+    scanner: o.scanner as SecurityScanRecord["scanner"],
+    repository: o.repository as string,
+    branch: o.branch as string | undefined,
+    commitSha: o.commitSha as string | undefined,
+    projectId: o.projectId ? String(o.projectId) : undefined,
+    engagementId: o.engagementId ? String(o.engagementId) : undefined,
+    trigger: o.trigger as SecurityScanRecord["trigger"],
+    triggerRef: o.triggerRef as string | undefined,
+    status: o.status as SecurityScanRecord["status"],
+    outcome: (o.outcome ?? undefined) as SecurityScanRecord["outcome"],
+    findingsCount: (o.findingsCount ?? undefined) as number | undefined,
+    severityCounts: (o.severityCounts ?? undefined) as SecurityScanRecord["severityCounts"],
+    truncated: (o.truncated ?? false) as boolean,
+    errorMessage: o.errorMessage as string | undefined,
+    requestedBy: o.requestedBy as string | undefined,
+    startedAt: o.startedAt as Date | undefined,
+    finishedAt: o.finishedAt as Date | undefined,
+    findingsIngestedAt: o.findingsIngestedAt as Date | undefined,
+    recoveryAttempts: (o.recoveryAttempts ?? 0) as number,
+    createdAt: o.createdAt as Date,
+    updatedAt: o.updatedAt as Date,
+  };
+}
+
+function toSecurityFinding(doc: Doc): SecurityFindingRecord {
+  const o = strip(doc) as Record<string, unknown>;
+  return {
+    id: rid(doc),
+    tenantId: String(o.tenantId),
+    scanId: String(o.scanId),
+    dedupKey: o.dedupKey as string,
+    scanner: o.scanner as SecurityFindingRecord["scanner"],
+    ruleId: o.ruleId as string,
+    severity: o.severity as SecurityFindingRecord["severity"],
+    filePath: o.filePath as string | undefined,
+    line: (o.line ?? undefined) as number | undefined,
+    message: o.message as string | undefined,
+    evidence: o.evidence as string | undefined,
+    reference: o.reference as string | undefined,
+    repository: o.repository as string,
+    branch: o.branch as string | undefined,
+    commitSha: o.commitSha as string | undefined,
+    projectId: o.projectId ? String(o.projectId) : undefined,
+    engagementId: o.engagementId ? String(o.engagementId) : undefined,
+    status: (o.status ?? "OPEN") as SecurityFindingRecord["status"],
+    acceptedRiskExpiresAt: o.acceptedRiskExpiresAt as Date | undefined,
+    assignedTo: o.assignedTo ? String(o.assignedTo) : undefined,
+    remediationNote: o.remediationNote as string | undefined,
+    riskAcceptance: (o.riskAcceptance ?? undefined) as SecurityFindingRecord["riskAcceptance"],
+    history: ((o.history ?? []) as SecurityFindingHistoryEntry[]).map((entry) => ({
+      ...entry,
+      actorId: entry.actorId ? String(entry.actorId) : undefined,
+    })),
+    firstSeenAt: (o.firstSeenAt ?? o.createdAt) as Date,
+    lastSeenAt: (o.lastSeenAt ?? o.createdAt) as Date,
+    createdAt: o.createdAt as Date,
+    updatedAt: o.updatedAt as Date,
+  };
+}
+
+function toSecurityScanArtifact(doc: Doc): SecurityScanArtifactRecord {
+  const o = strip(doc) as Record<string, unknown>;
+  return {
+    id: rid(doc),
+    tenantId: String(o.tenantId),
+    scanId: String(o.scanId),
+    findings: (o.findings ?? []) as unknown[],
+    truncated: (o.truncated ?? false) as boolean,
+    createdAt: o.createdAt as Date,
+  };
+}
+
+function toSecurityProduct(doc: Doc): SecurityProductRecord {
+  const o = strip(doc) as Record<string, unknown>;
+  return {
+    id: rid(doc),
+    tenantId: String(o.tenantId),
+    name: o.name as string,
+    description: o.description as string | undefined,
+    businessCriticality: (o.businessCriticality ??
+      "MEDIUM") as SecurityProductRecord["businessCriticality"],
+    keyContact: o.keyContact as string | undefined,
+    productType: o.productType as string | undefined,
+    repository: o.repository as string | undefined,
+    projectId: o.projectId ? String(o.projectId) : undefined,
+    tags: (o.tags ?? []) as string[],
+    status: (o.status ?? "ACTIVE") as SecurityProductRecord["status"],
+    createdAt: o.createdAt as Date,
+    updatedAt: o.updatedAt as Date,
+  };
+}
+
+function toSecurityEngagement(doc: Doc): SecurityEngagementRecord {
+  const o = strip(doc) as Record<string, unknown>;
+  return {
+    id: rid(doc),
+    tenantId: String(o.tenantId),
+    productId: String(o.productId),
+    name: o.name as string,
+    description: o.description as string | undefined,
+    leadUserId: o.leadUserId ? String(o.leadUserId) : undefined,
+    startDate: o.startDate as Date | undefined,
+    endDate: o.endDate as Date | undefined,
+    repository: o.repository as string | undefined,
+    branch: o.branch as string | undefined,
+    status: (o.status ?? "PLANNED") as SecurityEngagementRecord["status"],
+    createdAt: o.createdAt as Date,
+    updatedAt: o.updatedAt as Date,
+  };
+}
+
+function toSecurityPolicy(doc: Doc): SecurityPolicyRecord {
+  const o = strip(doc) as Record<string, unknown>;
+  return {
+    id: rid(doc),
+    tenantId: String(o.tenantId),
+    name: o.name as string,
+    description: o.description as string | undefined,
+    projectId: o.projectId ? String(o.projectId) : undefined,
+    rules: (o.rules ?? []) as SecurityPolicyRecord["rules"],
+    enabled: (o.enabled ?? true) as boolean,
+    createdAt: o.createdAt as Date,
+    updatedAt: o.updatedAt as Date,
+  };
+}
+
+function toSecurityNotification(doc: Doc): SecurityNotificationRecord {
+  const o = strip(doc) as Record<string, unknown>;
+  return {
+    id: rid(doc),
+    tenantId: String(o.tenantId),
+    eventType: o.eventType as SecurityNotificationRecord["eventType"],
+    dedupKey: o.dedupKey as string,
+    subject: o.subject as string,
+    body: o.body as string,
+    recipientEmail: o.recipientEmail as string,
+    status: (o.status ?? "PENDING") as SecurityNotificationRecord["status"],
+    attempts: (o.attempts ?? 0) as number,
+    sentAt: o.sentAt as Date | undefined,
+    lastError: o.lastError as string | undefined,
+    createdAt: o.createdAt as Date,
+    updatedAt: o.updatedAt as Date,
   };
 }
 
@@ -357,6 +531,17 @@ export function createMongoDb(): Db {
         return toTenant(doc);
       },
       countDocuments: () => TenantModel.countDocuments().exec(),
+      list: async (opts) => {
+        const [docs, total] = await Promise.all([
+          TenantModel.find()
+            .sort({ createdAt: 1 })
+            .skip(opts.skip)
+            .limit(opts.limit)
+            .exec(),
+          TenantModel.countDocuments().exec(),
+        ]);
+        return { items: docs.map(toTenant), total };
+      },
     },
 
     users: {
@@ -899,6 +1084,46 @@ export function createMongoDb(): Db {
       update: async (id, data) => {
         await PipelineExecutionModel.updateOne({ _id: id }, { $set: data }).exec();
       },
+      claimStageDispatch: async (id, stageId, at) => {
+        // Positional $ operator updates the first stage element that matched
+        // the query — atomic claim against concurrent API/worker advances.
+        const res = await PipelineExecutionModel.updateOne(
+          {
+            _id: id,
+            stageDetails: {
+              $elemMatch: {
+                stageId,
+                status: "PENDING",
+                dispatchedAt: { $exists: false },
+              },
+            },
+          },
+          { $set: { "stageDetails.$.dispatchedAt": at } },
+        ).exec();
+        return res.modifiedCount === 1;
+      },
+      existsBySourceEvent: (tenantId, sourceEventId, pipelineId) =>
+        PipelineExecutionModel.exists({ tenantId, sourceEventId, pipelineId }).then(
+          (doc) => doc !== null,
+        ),
+      listStaleNonTerminal: async (olderThan, limit) => {
+        const docs = await PipelineExecutionModel.find({
+          status: { $in: ["PENDING", "RUNNING", "CANCELLING"] },
+          updatedAt: { $lt: olderThan },
+        })
+          .sort({ updatedAt: 1 })
+          .limit(limit)
+          .exec();
+        return docs.map(toPipelineExecution);
+      },
+      bumpRecovery: async (id) => {
+        const doc = await PipelineExecutionModel.findByIdAndUpdate(
+          id,
+          { $inc: { recoveryAttempts: 1 } },
+          { new: true },
+        ).exec();
+        return doc ? (doc.recoveryAttempts ?? 0) : 0;
+      },
       listByPipeline: async (pipelineId, opts) => {
         const [docs, total] = await Promise.all([
           PipelineExecutionModel.find({ pipelineId })
@@ -959,6 +1184,29 @@ export function createMongoDb(): Db {
           { $set: { status: "PROCESSED", processedAt: new Date() } },
         ).exec();
       },
+      markEnqueued: async (id, at, attempts) => {
+        await WebhookEventModel.updateOne(
+          { _id: id },
+          { $set: { enqueuedAt: at, enqueueAttempts: attempts } },
+        ).exec();
+      },
+      recordError: async (id, error) => {
+        await WebhookEventModel.updateOne({ _id: id }, { $set: { error } }).exec();
+      },
+      listPendingEnqueue: async (olderThan, limit) => {
+        const docs = await WebhookEventModel.find({
+          status: "RECEIVED",
+          enqueueAttempts: { $lt: 5 },
+          $or: [
+            { enqueuedAt: { $exists: false }, createdAt: { $lt: olderThan } },
+            { enqueuedAt: { $lt: olderThan } },
+          ],
+        })
+          .sort({ createdAt: 1 })
+          .limit(limit)
+          .exec();
+        return docs.map(toWebhookEvent);
+      },
       listByIntegration: async (integrationId, opts) => {
         const [docs, total] = await Promise.all([
           WebhookEventModel.find({ integrationId })
@@ -972,9 +1220,829 @@ export function createMongoDb(): Db {
       },
       countByIntegration: (integrationId) =>
         WebhookEventModel.countDocuments({ integrationId }).exec(),
+      listByTenant: async (tenantId, opts, filters) => {
+        const query: Record<string, unknown> = { tenantId };
+        if (filters.status) query.status = filters.status;
+        if (filters.integrationId) query.integrationId = filters.integrationId;
+        const [docs, total] = await Promise.all([
+          WebhookEventModel.find(query)
+            .sort({ createdAt: -1 })
+            .skip(opts.skip)
+            .limit(opts.limit)
+            .exec(),
+          WebhookEventModel.countDocuments(query).exec(),
+        ]);
+        return { items: docs.map(toWebhookEvent), total };
+      },
+      countsByTenant: async (tenantId) => {
+        const rows = await WebhookEventModel.aggregate<{ _id: string; count: number }>([
+          { $match: { tenantId: new mongoose.Types.ObjectId(tenantId) } },
+          { $group: { _id: "$status", count: { $sum: 1 } } },
+        ]).exec();
+        const counts: Partial<Record<WebhookEventRecord["status"], number>> = {};
+        for (const row of rows) {
+          if (row._id) counts[row._id as WebhookEventRecord["status"]] = row.count;
+        }
+        return counts;
+      },
+    },
+
+    securityScans: {
+      findById: async (id) => {
+        if (!validId(id)) return null;
+        const doc = await SecurityScanModel.findById(id).exec();
+        return doc ? toSecurityScan(doc) : null;
+      },
+      findByTenantAndId: async (tenantId, id) => {
+        if (!validId(id)) return null;
+        const doc = await SecurityScanModel.findOne({ _id: id, tenantId }).exec();
+        return doc ? toSecurityScan(doc) : null;
+      },
+      create: async (data) => {
+        const doc = await SecurityScanModel.create(data);
+        return toSecurityScan(doc);
+      },
+      update: async (id, data) => {
+        await SecurityScanModel.updateOne({ _id: id }, { $set: data }).exec();
+      },
+      list: async (tenantId, opts, filters) => {
+        const query: Record<string, unknown> = { tenantId };
+        if (filters.projectId) query.projectId = filters.projectId;
+        if (filters.scanner) query.scanner = filters.scanner;
+        if (filters.status) query.status = filters.status;
+        if (filters.engagementId) query.engagementId = filters.engagementId;
+        if (filters.since) query.createdAt = { $gte: filters.since };
+        const [docs, total] = await Promise.all([
+          SecurityScanModel.find(query)
+            .sort({ createdAt: -1 })
+            .skip(opts.skip)
+            .limit(opts.limit)
+            .exec(),
+          SecurityScanModel.countDocuments(query).exec(),
+        ]);
+        return { items: docs.map(toSecurityScan), total };
+      },
+      countByTenant: (tenantId) =>
+        SecurityScanModel.countDocuments({ tenantId }).exec(),
+      countByEngagement: (tenantId, engagementId) =>
+        SecurityScanModel.countDocuments({ tenantId, engagementId }).exec(),
+      listByRepository: async (tenantId, filters, limit) => {
+        const query: Record<string, unknown> = {
+          tenantId,
+          repository: filters.repository,
+        };
+        if (filters.branch) query.branch = filters.branch;
+        if (filters.commitSha) query.commitSha = filters.commitSha;
+        if (filters.scanner) query.scanner = filters.scanner;
+        const docs = await SecurityScanModel.find(query)
+          .sort({ createdAt: -1 })
+          .limit(limit)
+          .exec();
+        return docs.map(toSecurityScan);
+      },
+      listStaleNonTerminal: async (olderThan, limit) => {
+        const docs = await SecurityScanModel.find({
+          status: { $in: ["PENDING", "RUNNING"] },
+          updatedAt: { $lt: olderThan },
+        })
+          .sort({ updatedAt: 1 })
+          .limit(limit)
+          .exec();
+        return docs.map(toSecurityScan);
+      },
+      bumpRecovery: async (id) => {
+        const doc = await SecurityScanModel.findByIdAndUpdate(
+          id,
+          { $inc: { recoveryAttempts: 1 } },
+          { new: true },
+        ).exec();
+        return doc ? doc.recoveryAttempts ?? 0 : 0;
+      },
+      listCompletedUnIngested: async (limit) => {
+        const docs = await SecurityScanModel.find({
+          status: "COMPLETED",
+          findingsCount: { $gt: 0 },
+          findingsIngestedAt: { $exists: false },
+        })
+          .sort({ finishedAt: 1 })
+          .limit(limit)
+          .exec();
+        return docs.map(toSecurityScan);
+      },
+      countFailedSince: (tenantId, since) =>
+        SecurityScanModel.countDocuments({
+          tenantId,
+          status: { $in: ["FAILED", "TIMED_OUT"] },
+          updatedAt: { $gte: since },
+        }).exec(),
+    },
+
+    securityScanArtifacts: {
+      create: async (data) => {
+        // Upsert keyed on (tenantId, scanId): a crashed attempt that is
+        // re-run by the worker must replace any stale artifact so ingestion
+        // always reads the findings of the attempt that completed the scan.
+        const doc = await SecurityScanArtifactModel.findOneAndUpdate(
+          { tenantId: data.tenantId, scanId: data.scanId },
+          { $set: data },
+          { upsert: true, new: true },
+        ).exec();
+        return toSecurityScanArtifact(doc);
+      },
+      findByTenantAndScan: async (tenantId, scanId) => {
+        const doc = await SecurityScanArtifactModel.findOne({ tenantId, scanId }).exec();
+        return doc ? toSecurityScanArtifact(doc) : null;
+      },
+      deleteByScanIds: async (scanIds) => {
+        if (scanIds.length === 0) return 0;
+        const result = await SecurityScanArtifactModel.deleteMany({
+          scanId: { $in: scanIds },
+        }).exec();
+        return result.deletedCount ?? 0;
+      },
+    },
+
+    securityFindings: {
+      findById: async (id) => {
+        if (!validId(id)) return null;
+        const doc = await SecurityFindingModel.findById(id).exec();
+        return doc ? toSecurityFinding(doc) : null;
+      },
+      findByTenantAndId: async (tenantId, id) => {
+        if (!validId(id)) return null;
+        const doc = await SecurityFindingModel.findOne({ _id: id, tenantId }).exec();
+        return doc ? toSecurityFinding(doc) : null;
+      },
+      upsertMany: async (items) => {
+        if (items.length === 0) {
+          return { created: 0, updated: 0, reopened: 0, createdRecords: [] };
+        }
+        const now = new Date();
+        // Load the current state of matching findings so reopen decisions
+        // (FIXED → OPEN; accepted-risk expiry) are made against real data.
+        // Keyed PER (tenantId, dedupKey): the repo contract allows batches
+        // spanning tenants, so every operation below must use the item's own
+        // tenant — collapsing everything onto items[0].tenantId would
+        // silently write cross-tenant rows under one tenant.
+        const existing = await SecurityFindingModel.find(
+          {
+            $or: items.map((item) => ({
+              tenantId: new mongoose.Types.ObjectId(item.tenantId),
+              dedupKey: item.dedupKey,
+            })),
+          },
+          { tenantId: 1, dedupKey: 1, status: 1, acceptedRiskExpiresAt: 1 },
+        ).exec();
+        const existingByKey = new Map(
+          existing.map((doc) => [
+            `${String(doc.tenantId)}\u0000${doc.dedupKey as string}`,
+            doc,
+          ]),
+        );
+
+        type UpsertItem = (typeof items)[number];
+        const plain: UpsertItem[] = [];
+        const reopen: {
+          item: UpsertItem;
+          fromStatus: string;
+          filter: Record<string, unknown>;
+        }[] = [];
+        for (const item of items) {
+          const itemTenantOid = new mongoose.Types.ObjectId(item.tenantId);
+          const prev = existingByKey.get(`${item.tenantId}\u0000${item.dedupKey}`);
+          if (!prev) {
+            plain.push(item);
+            continue;
+          }
+          // Part B lifecycle: a re-reported FIXED finding re-opens.
+          if (prev.status === "FIXED") {
+            reopen.push({
+              item,
+              fromStatus: prev.status as string,
+              filter: {
+                tenantId: itemTenantOid,
+                dedupKey: item.dedupKey,
+                status: "FIXED",
+              },
+            });
+            continue;
+          }
+          // Accepted risks re-open only once the acceptance has expired.
+          if (
+            prev.status === "WONT_FIX" ||
+            prev.status === "FALSE_POSITIVE"
+          ) {
+            const expiry = prev.acceptedRiskExpiresAt;
+            if (expiry instanceof Date && expiry.getTime() <= now.getTime()) {
+              reopen.push({
+                item,
+                fromStatus: prev.status as string,
+                filter: {
+                  tenantId: itemTenantOid,
+                  dedupKey: item.dedupKey,
+                  status: prev.status,
+                  acceptedRiskExpiresAt: { $lte: now },
+                },
+              });
+              continue;
+            }
+          }
+          plain.push(item);
+        }
+
+        const plainResult =
+          plain.length === 0
+            ? null
+            : await SecurityFindingModel.bulkWrite(
+                plain.map((item) => ({
+                  updateOne: {
+                    filter: {
+                      tenantId: new mongoose.Types.ObjectId(item.tenantId),
+                      dedupKey: item.dedupKey,
+                    },
+                    update: {
+                      $setOnInsert: {
+                        // NOTE: scanId/severity/commitSha are intentionally NOT
+                        // here — Mongo rejects any path present in both $set and
+                        // $setOnInsert on the insert path ("would create a
+                        // conflict"), which broke every new-finding ingestion.
+                        // createdAt/updatedAt are also omitted: the Mongoose
+                        // timestamps plugin injects its own values into bulkWrite
+                        // ops (updatedAt goes into $set), so listing them here
+                        // triggers the same conflict.
+                        ...(item.projectId
+                          ? { projectId: new mongoose.Types.ObjectId(item.projectId) }
+                          : {}),
+                        ...(item.engagementId
+                          ? { engagementId: new mongoose.Types.ObjectId(item.engagementId) }
+                          : {}),
+                        scanner: item.scanner,
+                        ruleId: item.ruleId,
+                        filePath: item.filePath,
+                        line: item.line,
+                        message: item.message,
+                        evidence: item.evidence,
+                        reference: item.reference,
+                        repository: item.repository,
+                        branch: item.branch,
+                        dedupKey: item.dedupKey,
+                        status: "OPEN",
+                        firstSeenAt: now,
+                      },
+                      // Later scans refresh the seen timestamps and follow the
+                      // latest commit, but never clone the finding.
+                      $set: {
+                        lastSeenAt: now,
+                        scanId: new mongoose.Types.ObjectId(item.scanId),
+                        severity: item.severity,
+                        commitSha: item.commitSha,
+                      },
+                    },
+                    upsert: true,
+                  },
+                })),
+                { ordered: false },
+              );
+
+        // Reopens run as status-guarded updates (no upsert): a concurrent
+        // transition (e.g. another scan's ingest, or an approval) wins the
+        // race without resurrecting a finding the user just closed.
+        // The `as never[]` cast sidesteps Mongoose's typing quirk that
+        // models document-array $push targets as Subdocument instances —
+        // plain-object history entries are exactly what the server accepts.
+        const reopenResult =
+          reopen.length === 0
+            ? null
+            : await SecurityFindingModel.bulkWrite(
+                reopen.map(({ item, fromStatus, filter }) => ({
+                  updateOne: {
+                    filter,
+                    update: {
+                      $set: {
+                        status: "OPEN",
+                        lastSeenAt: now,
+                        scanId: new mongoose.Types.ObjectId(item.scanId),
+                        severity: item.severity,
+                        commitSha: item.commitSha,
+                      },
+                      $unset: { acceptedRiskExpiresAt: 1 },
+                      $push: {
+                        history: {
+                          $each: [
+                            {
+                              action: "REOPENED",
+                              from: fromStatus,
+                              to: "OPEN",
+                              actorEmail: "system@premortem.local",
+                              at: now,
+                            },
+                          ],
+                          $slice: -MAX_FINDING_HISTORY,
+                        },
+                      },
+                    },
+                  },
+                })) as never[],
+                { ordered: false },
+              );
+
+        // Newly inserted rows — used by the notification hook (B7) to alert
+        // on new critical findings / secret detections.
+        const createdRecords: SecurityFindingRecord[] = [];
+        const upsertedIds = (plainResult?.upsertedIds ?? {}) as Record<string, unknown>;
+        for (const key of Object.keys(upsertedIds)) {
+          const idx = Number(key);
+          const item = plain[idx];
+          if (!item) continue;
+          createdRecords.push({
+            id: String(upsertedIds[idx]),
+            tenantId: item.tenantId,
+            scanId: item.scanId,
+            dedupKey: item.dedupKey,
+            scanner: item.scanner,
+            ruleId: item.ruleId,
+            severity: item.severity,
+            filePath: item.filePath,
+            line: item.line,
+            message: item.message,
+            evidence: item.evidence,
+            reference: item.reference,
+            repository: item.repository,
+            branch: item.branch,
+            commitSha: item.commitSha,
+            projectId: item.projectId,
+            engagementId: item.engagementId,
+            status: "OPEN",
+            history: [],
+            firstSeenAt: now,
+            lastSeenAt: now,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+        return {
+          created: plainResult?.upsertedCount ?? 0,
+          updated:
+            (plainResult?.modifiedCount ?? 0) + (reopenResult?.modifiedCount ?? 0),
+          reopened: reopenResult?.modifiedCount ?? 0,
+          createdRecords,
+        };
+      },
+      updateStatus: async (id, status, acceptedRiskExpiresAt, historyEntry) => {
+        const update: Record<string, unknown> = { $set: { status } };
+        if (acceptedRiskExpiresAt === null) {
+          update.$unset = { acceptedRiskExpiresAt: 1 };
+        } else if (acceptedRiskExpiresAt instanceof Date) {
+          (update.$set as Record<string, unknown>).acceptedRiskExpiresAt =
+            acceptedRiskExpiresAt;
+        }
+        if (historyEntry) {
+          update.$push = {
+            history: { $each: [historyEntry], $slice: -MAX_FINDING_HISTORY },
+          };
+        }
+        await SecurityFindingModel.updateOne({ _id: id }, update).exec();
+      },
+      updateAssignment: async (id, assignedTo, historyEntry) => {
+        const update: Record<string, unknown> = {};
+        if (assignedTo === null) {
+          update.$unset = { assignedTo: 1 };
+        } else {
+          update.$set = { assignedTo };
+        }
+        update.$push = {
+          history: { $each: [historyEntry], $slice: -MAX_FINDING_HISTORY },
+        };
+        await SecurityFindingModel.updateOne({ _id: id }, update).exec();
+      },
+      updateRemediation: async (id, note, historyEntry) => {
+        await SecurityFindingModel.updateOne(
+          { _id: id },
+          {
+            $set: { remediationNote: note },
+            $push: {
+              history: { $each: [historyEntry], $slice: -MAX_FINDING_HISTORY },
+            },
+          },
+        ).exec();
+      },
+      updateRiskAcceptance: async (
+        id,
+        riskAcceptance,
+        status,
+        acceptedRiskExpiresAt,
+        historyEntry,
+      ) => {
+        const update: Record<string, unknown> = {
+          $set: { status, riskAcceptance },
+        };
+        if (acceptedRiskExpiresAt === null) {
+          update.$unset = { acceptedRiskExpiresAt: 1 };
+        } else {
+          (update.$set as Record<string, unknown>).acceptedRiskExpiresAt =
+            acceptedRiskExpiresAt;
+        }
+        if (historyEntry) {
+          update.$push = {
+            history: { $each: [historyEntry], $slice: -MAX_FINDING_HISTORY },
+          };
+        }
+        await SecurityFindingModel.updateOne({ _id: id }, update).exec();
+      },
+      list: async (tenantId, opts, filters) => {
+        const query: Record<string, unknown> = { tenantId };
+        if (filters.status) query.status = filters.status;
+        if (filters.severity) query.severity = filters.severity;
+        if (filters.scanner) query.scanner = filters.scanner;
+        if (filters.scanId) query.scanId = filters.scanId;
+        if (filters.projectId) query.projectId = filters.projectId;
+        if (filters.engagementId) query.engagementId = filters.engagementId;
+        if (filters.assignedTo) query.assignedTo = filters.assignedTo;
+        if (filters.q) {
+          const regex = { $regex: escapeRegex(filters.q), $options: "i" };
+          query.$or = [
+            { ruleId: regex },
+            { filePath: regex },
+            { message: regex },
+          ];
+        }
+        const [docs, total] = await Promise.all([
+          SecurityFindingModel.find(query)
+            .sort({ lastSeenAt: -1 })
+            .skip(opts.skip)
+            .limit(opts.limit)
+            .exec(),
+          SecurityFindingModel.countDocuments(query).exec(),
+        ]);
+        return { items: docs.map(toSecurityFinding), total };
+      },
+      countsByTenant: async (tenantId) => {
+        const oid = new mongoose.Types.ObjectId(tenantId);
+        const [sevRows, statusRows] = await Promise.all([
+          SecurityFindingModel.aggregate<{ _id: string; count: number }>([
+            { $match: { tenantId: oid } },
+            { $group: { _id: "$severity", count: { $sum: 1 } } },
+          ]).exec(),
+          SecurityFindingModel.aggregate<{ _id: string; count: number }>([
+            { $match: { tenantId: oid } },
+            { $group: { _id: "$status", count: { $sum: 1 } } },
+          ]).exec(),
+        ]);
+        const bySeverity: Partial<Record<SecurityFindingRecord["severity"], number>> = {};
+        for (const row of sevRows) {
+          if (row._id) bySeverity[row._id as SecurityFindingRecord["severity"]] = row.count;
+        }
+        const byStatus: Partial<Record<SecurityFindingRecord["status"], number>> = {};
+        for (const row of statusRows) {
+          if (row._id) byStatus[row._id as SecurityFindingRecord["status"]] = row.count;
+        }
+        return { bySeverity, byStatus };
+      },
+      countByTenant: (tenantId) =>
+        SecurityFindingModel.countDocuments({ tenantId }).exec(),
+      countOpenByScanner: async (tenantId) => {
+        const oid = new mongoose.Types.ObjectId(tenantId);
+        const rows = await SecurityFindingModel.aggregate<{
+          _id: string;
+          count: number;
+        }>([
+          { $match: { tenantId: oid, status: { $in: ["OPEN", "CONFIRMED"] } } },
+          { $group: { _id: "$scanner", count: { $sum: 1 } } },
+        ]).exec();
+        const out: Partial<Record<SecurityFindingRecord["scanner"], number>> = {};
+        for (const row of rows) {
+          if (row._id) out[row._id as SecurityFindingRecord["scanner"]] = row.count;
+        }
+        return out;
+      },
+      countOpenByRepositoryAll: async (tenantId, limit) => {
+        const oid = new mongoose.Types.ObjectId(tenantId);
+        const rows = await SecurityFindingModel.aggregate<{
+          _id: string;
+          count: number;
+        }>([
+          { $match: { tenantId: oid, status: { $in: ["OPEN", "CONFIRMED"] } } },
+          { $group: { _id: "$repository", count: { $sum: 1 } } },
+          { $sort: { count: -1 } },
+          { $limit: limit },
+        ]).exec();
+        const out: Record<string, number> = {};
+        for (const row of rows) {
+          if (row._id) out[row._id] = row.count;
+        }
+        return out;
+      },
+      countOpenBySeverity: async (tenantId) => {
+        const oid = new mongoose.Types.ObjectId(tenantId);
+        const rows = await SecurityFindingModel.aggregate<{
+          _id: string;
+          count: number;
+        }>([
+          { $match: { tenantId: oid, status: { $in: ["OPEN", "CONFIRMED"] } } },
+          { $group: { _id: "$severity", count: { $sum: 1 } } },
+        ]).exec();
+        const out: Partial<Record<SecurityFindingRecord["severity"], number>> = {};
+        for (const row of rows) {
+          if (row._id) out[row._id as SecurityFindingRecord["severity"]] = row.count;
+        }
+        return out;
+      },
+      countResolvedSince: (tenantId, since) =>
+        SecurityFindingModel.countDocuments({
+          tenantId,
+          status: "FIXED",
+          updatedAt: { $gte: since },
+        }).exec(),
+      countOpenByEngagement: (tenantId, engagementId) =>
+        SecurityFindingModel.countDocuments({
+          tenantId,
+          engagementId,
+          status: { $in: ["OPEN", "CONFIRMED"] },
+        }).exec(),
+      countOpenByProduct: (tenantId, repositories) => {
+        if (repositories.length === 0) return Promise.resolve(0);
+        return SecurityFindingModel.countDocuments({
+          tenantId,
+          repository: { $in: repositories },
+          status: { $in: ["OPEN", "CONFIRMED"] },
+        }).exec();
+      },
+      deleteOlderThan: async (tenantId, olderThan) => {
+        const result = await SecurityFindingModel.deleteMany({
+          tenantId,
+          lastSeenAt: { $lt: olderThan },
+        }).exec();
+        return result.deletedCount ?? 0;
+      },
+      countOpenByRepository: async (tenantId, filters) => {
+        const query: Record<string, unknown> = {
+          tenantId,
+          repository: filters.repository,
+          status: { $in: ["OPEN", "CONFIRMED"] },
+        };
+        if (filters.scanner) query.scanner = filters.scanner;
+        if (filters.severities) query.severity = { $in: filters.severities };
+        return SecurityFindingModel.countDocuments(query).exec();
+      },
+      listOverdueOpen: async (tenantId, openedBefore, limit) => {
+        const docs = await SecurityFindingModel.find({
+          tenantId,
+          status: { $in: ["OPEN", "CONFIRMED"] },
+          firstSeenAt: { $lt: openedBefore },
+        })
+          .sort({ firstSeenAt: 1 })
+          .limit(limit)
+          .exec();
+        return docs.map(toSecurityFinding);
+      },
+      listExpiredAcceptedRisks: async (tenantId, now, limit) => {
+        const docs = await SecurityFindingModel.find({
+          tenantId,
+          status: { $in: ["WONT_FIX", "FALSE_POSITIVE"] },
+          acceptedRiskExpiresAt: { $lte: now },
+        })
+          .sort({ acceptedRiskExpiresAt: 1 })
+          .limit(limit)
+          .exec();
+        return docs.map(toSecurityFinding);
+      },
+    },
+
+    securityPolicies: {
+      findById: async (id) => {
+        if (!validId(id)) return null;
+        const doc = await SecurityPolicyModel.findById(id).exec();
+        return doc ? toSecurityPolicy(doc) : null;
+      },
+      findByTenantAndId: async (tenantId, id) => {
+        if (!validId(id)) return null;
+        const doc = await SecurityPolicyModel.findOne({ _id: id, tenantId }).exec();
+        return doc ? toSecurityPolicy(doc) : null;
+      },
+      create: async (data) => {
+        const doc = await SecurityPolicyModel.create(data);
+        return toSecurityPolicy(doc);
+      },
+      update: async (id, data) => {
+        await SecurityPolicyModel.updateOne({ _id: id }, { $set: data }).exec();
+      },
+      delete: async (id) => {
+        await SecurityPolicyModel.deleteOne({ _id: id }).exec();
+      },
+      listByTenant: async (tenantId, opts, filters) => {
+        const query: Record<string, unknown> = { tenantId };
+        if (filters.projectId) query.projectId = filters.projectId;
+        if (filters.enabled !== undefined) query.enabled = filters.enabled;
+        const [docs, total] = await Promise.all([
+          SecurityPolicyModel.find(query)
+            .sort({ createdAt: -1 })
+            .skip(opts.skip)
+            .limit(opts.limit)
+            .exec(),
+          SecurityPolicyModel.countDocuments(query).exec(),
+        ]);
+        return { items: docs.map(toSecurityPolicy), total };
+      },
+      countByTenant: (tenantId) =>
+        SecurityPolicyModel.countDocuments({ tenantId }).exec(),
+    },
+
+    securityNotifications: {
+      findById: async (id) => {
+        if (!validId(id)) return null;
+        const doc = await SecurityNotificationModel.findById(id).exec();
+        return doc ? toSecurityNotification(doc) : null;
+      },
+      findByTenantAndId: async (tenantId, id) => {
+        if (!validId(id)) return null;
+        const doc = await SecurityNotificationModel.findOne({ _id: id, tenantId }).exec();
+        return doc ? toSecurityNotification(doc) : null;
+      },
+      create: async (data) => {
+        try {
+          const doc = await SecurityNotificationModel.create(data);
+          return { record: toSecurityNotification(doc), created: true };
+        } catch (err) {
+          if (
+            typeof err === "object" &&
+            err !== null &&
+            (err as { code?: number }).code === 11000
+          ) {
+            // Duplicate dedupKey — the event was already recorded.
+            return { record: data as SecurityNotificationRecord, created: false };
+          }
+          throw err;
+        }
+      },
+      recordAttempt: async (id, error) => {
+        const doc = await SecurityNotificationModel.findOneAndUpdate(
+          { _id: id, status: "PENDING" },
+          {
+            $inc: { attempts: 1 },
+            ...(error ? { $set: { lastError: error.slice(0, 2_000) } } : {}),
+          },
+          { new: true },
+        ).exec();
+        return doc ? toSecurityNotification(doc) : null;
+      },
+      recordError: async (id, error) => {
+        const doc = await SecurityNotificationModel.findOneAndUpdate(
+          { _id: id, status: "PENDING" },
+          { $set: { lastError: error.slice(0, 2_000) } },
+          { new: true },
+        ).exec();
+        return doc ? toSecurityNotification(doc) : null;
+      },
+      markSent: async (id) => {
+        const doc = await SecurityNotificationModel.findOneAndUpdate(
+          { _id: id, status: "PENDING" },
+          { $set: { status: "SENT", sentAt: new Date() } },
+          { new: true },
+        ).exec();
+        return doc !== null;
+      },
+      markFailed: async (id, error) => {
+        const doc = await SecurityNotificationModel.findOneAndUpdate(
+          { _id: id, status: "PENDING" },
+          { $set: { status: "FAILED", lastError: error.slice(0, 2_000) } },
+          { new: true },
+        ).exec();
+        return doc !== null;
+      },
+      listByTenant: async (tenantId, opts, filters) => {
+        const query: Record<string, unknown> = { tenantId };
+        if (filters.status) query.status = filters.status;
+        if (filters.eventType) query.eventType = filters.eventType;
+        const [docs, total] = await Promise.all([
+          SecurityNotificationModel.find(query)
+            .sort({ createdAt: -1 })
+            .skip(opts.skip)
+            .limit(opts.limit)
+            .exec(),
+          SecurityNotificationModel.countDocuments(query).exec(),
+        ]);
+        return { items: docs.map(toSecurityNotification), total };
+      },
+      countByTenant: (tenantId) =>
+        SecurityNotificationModel.countDocuments({ tenantId }).exec(),
+      listPendingDelivery: async (olderThan, limit) => {
+        const docs = await SecurityNotificationModel.find({
+          status: "PENDING",
+          updatedAt: { $lt: olderThan },
+        })
+          .sort({ createdAt: 1 })
+          .limit(limit)
+          .exec();
+        return docs.map(toSecurityNotification);
+      },
+      deleteOlderThan: async (tenantId, olderThan) => {
+        const result = await SecurityNotificationModel.deleteMany({
+          tenantId,
+          status: { $in: ["SENT", "FAILED"] },
+          updatedAt: { $lt: olderThan },
+        }).exec();
+        return result.deletedCount ?? 0;
+      },
+    },
+
+    securityProducts: {
+      findById: async (id) => {
+        if (!validId(id)) return null;
+        const doc = await SecurityProductModel.findById(id).exec();
+        return doc ? toSecurityProduct(doc) : null;
+      },
+      findByTenantAndId: async (tenantId, id) => {
+        if (!validId(id)) return null;
+        const doc = await SecurityProductModel.findOne({ _id: id, tenantId }).exec();
+        return doc ? toSecurityProduct(doc) : null;
+      },
+      create: async (data) => {
+        const doc = await SecurityProductModel.create(data);
+        return toSecurityProduct(doc);
+      },
+      update: async (id, data) => {
+        await SecurityProductModel.updateOne({ _id: id }, { $set: data }).exec();
+      },
+      remove: async (id) => {
+        await SecurityProductModel.deleteOne({ _id: id }).exec();
+      },
+      list: async (tenantId, opts, filters) => {
+        const query: Record<string, unknown> = { tenantId };
+        if (filters.status) query.status = filters.status;
+        if (filters.q) {
+          const regex = { $regex: escapeRegex(filters.q), $options: "i" };
+          query.$or = [
+            { name: regex },
+            { description: regex },
+            { repository: regex },
+            { productType: regex },
+            { tags: regex },
+          ];
+        }
+        const [docs, total] = await Promise.all([
+          SecurityProductModel.find(query)
+            .sort({ name: 1 })
+            .skip(opts.skip)
+            .limit(opts.limit)
+            .exec(),
+          SecurityProductModel.countDocuments(query).exec(),
+        ]);
+        return { items: docs.map(toSecurityProduct), total };
+      },
+      countByTenant: (tenantId, status) => {
+        const query: Record<string, unknown> = { tenantId };
+        if (status) query.status = status;
+        return SecurityProductModel.countDocuments(query).exec();
+      },
+    },
+
+    securityEngagements: {
+      findById: async (id) => {
+        if (!validId(id)) return null;
+        const doc = await SecurityEngagementModel.findById(id).exec();
+        return doc ? toSecurityEngagement(doc) : null;
+      },
+      findByTenantAndId: async (tenantId, id) => {
+        if (!validId(id)) return null;
+        const doc = await SecurityEngagementModel.findOne({ _id: id, tenantId }).exec();
+        return doc ? toSecurityEngagement(doc) : null;
+      },
+      create: async (data) => {
+        const doc = await SecurityEngagementModel.create(data);
+        return toSecurityEngagement(doc);
+      },
+      update: async (id, data) => {
+        await SecurityEngagementModel.updateOne({ _id: id }, { $set: data }).exec();
+      },
+      remove: async (id) => {
+        await SecurityEngagementModel.deleteOne({ _id: id }).exec();
+      },
+      list: async (tenantId, opts, filters) => {
+        const query: Record<string, unknown> = { tenantId };
+        if (filters.productId) query.productId = filters.productId;
+        if (filters.status) query.status = filters.status;
+        const [docs, total] = await Promise.all([
+          SecurityEngagementModel.find(query)
+            .sort({ startDate: -1, createdAt: -1 })
+            .skip(opts.skip)
+            .limit(opts.limit)
+            .exec(),
+          SecurityEngagementModel.countDocuments(query).exec(),
+        ]);
+        return { items: docs.map(toSecurityEngagement), total };
+      },
+      countByTenant: (tenantId) =>
+        SecurityEngagementModel.countDocuments({ tenantId }).exec(),
+      countByProduct: (tenantId, productId) =>
+        SecurityEngagementModel.countDocuments({ tenantId, productId }).exec(),
+      countActiveByTenant: (tenantId) =>
+        SecurityEngagementModel.countDocuments({ tenantId, status: "ACTIVE" }).exec(),
     },
   };
 }
+
+/** Upper bound on finding history entries (Part B reopened/resolved trail). */
+const MAX_FINDING_HISTORY = 50;
 
 /** Escapes user input for safe regex matching. */
 function escapeRegex(value: string): string {

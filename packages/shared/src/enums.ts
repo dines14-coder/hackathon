@@ -137,6 +137,8 @@ export const CONNECTOR_CAPABILITIES = [
   "ci.workflows.trigger",
   "ci.runs.read",
   "ci.runs.cancel",
+  "security.scans.run",
+  "security.findings.read",
 ] as const;
 export type ConnectorCapability = (typeof CONNECTOR_CAPABILITIES)[number];
 
@@ -151,15 +153,30 @@ export type IntegrationStatus = (typeof INTEGRATION_STATUSES)[number];
 export const PIPELINE_STATUSES = ["DRAFT", "PUBLISHED", "ARCHIVED"] as const;
 export type PipelineStatus = (typeof PIPELINE_STATUSES)[number];
 
+/**
+ * Execution statuses. CANCELLING = cancellation requested from the provider
+ * but not yet confirmed; SKIPPED = stage was never executed (prerequisite
+ * blocked it or its condition evaluated false) — neither is a failure.
+ */
 export const EXECUTION_STATUSES = [
   "PENDING",
   "RUNNING",
+  "CANCELLING",
   "SUCCEEDED",
   "FAILED",
   "CANCELLED",
   "UNKNOWN",
+  "SKIPPED",
 ] as const;
 export type ExecutionStatus = (typeof EXECUTION_STATUSES)[number];
+
+/** Execution-level terminal states (a whole execution is never SKIPPED). */
+export const TERMINAL_EXECUTION_STATUSES: ExecutionStatus[] = [
+  "SUCCEEDED",
+  "FAILED",
+  "CANCELLED",
+  "UNKNOWN",
+];
 
 export const EXECUTION_TRIGGERS = [
   "MANUAL",
@@ -205,7 +222,19 @@ export const PIPELINE_STAGE_LABELS: Record<PipelineStageType, string> = {
 };
 
 /**
- * Phase 2 executability of each stage type. Stages that have no real backend
+ * Security pipeline stages executed by the platform's own isolated scan
+ * workers (Security Command Center B5). These are platform-internal like
+ * NOTIFICATION: no external connector is required, and a provider, when
+ * specified, must be a SECURITY_SCANNING connector.
+ */
+export const SCAN_STAGE_TYPES: PipelineStageType[] = [
+  "SAST_SCAN",
+  "SCA_SCAN",
+  "SECRET_SCAN",
+];
+
+/**
+ * Executability of each stage type. Stages that have no real backend
  * execution path yet are marked UNAVAILABLE: the UI must not present them as
  * executable and pipeline validation must reject them (spec §4).
  */
@@ -214,9 +243,9 @@ export const STAGE_AVAILABILITY: Record<PipelineStageType, boolean> = {
   BUILD: true,
   UNIT_TEST: true,
   INTEGRATION_TEST: true,
-  SAST_SCAN: false, // scheduled with the Security Command Center phase
-  SCA_SCAN: false, // scheduled with the Security Command Center phase
-  SECRET_SCAN: false, // scheduled with the Security Command Center phase
+  SAST_SCAN: true, // Security Command Center scan workers (B5)
+  SCA_SCAN: true, // Security Command Center scan workers (B5)
+  SECRET_SCAN: true, // Security Command Center scan workers (B5)
   CUSTOM_CHECK: true,
   PRE_MORTEM_ASSESSMENT: false, // requires the future AI Security Gateway
   DEPLOYMENT_APPROVAL: false, // internal approval workflow scheduled later
@@ -233,3 +262,173 @@ export const WEBHOOK_EVENT_STATUSES = [
   "PROCESSED",
 ] as const;
 export type WebhookEventStatus = (typeof WEBHOOK_EVENT_STATUSES)[number];
+
+// ---------------------------------------------------------------------------
+// Phase 3 — Security Command Center
+// ---------------------------------------------------------------------------
+
+/** Scanner kinds backing the three security pipeline stages. */
+export const SCANNER_KINDS = ["SEMGREP_SAST", "TRIVY", "GITLEAKS"] as const;
+export type ScannerKind = (typeof SCANNER_KINDS)[number];
+
+export const SCAN_SEVERITIES = [
+  "CRITICAL",
+  "HIGH",
+  "MEDIUM",
+  "LOW",
+  "INFO",
+  "UNKNOWN",
+] as const;
+export type ScanSeverity = (typeof SCAN_SEVERITIES)[number];
+
+/**
+ * Severity ordering used for policy threshold comparisons (server-side).
+ * Higher rank = more severe. UNKNOWN findings never satisfy a threshold.
+ */
+export const SCAN_SEVERITY_RANK: Record<ScanSeverity, number> = {
+  CRITICAL: 5,
+  HIGH: 4,
+  MEDIUM: 3,
+  LOW: 2,
+  INFO: 1,
+  UNKNOWN: 0,
+};
+
+/**
+ * How a scanner run ended. INCOMPLETE = the scanner ran but its output was
+ * truncated or partially lost, so results cannot be trusted as complete —
+ * policy evaluation must treat INCOMPLETE as insufficient evidence, never PASS.
+ */
+export const SCAN_OUTCOMES = [
+  "COMPLETED",
+  "FAILED",
+  "TIMED_OUT",
+  "INCOMPLETE",
+] as const;
+export type ScanOutcome = (typeof SCAN_OUTCOMES)[number];
+
+export const SCAN_STATUSES = [
+  "PENDING",
+  "RUNNING",
+  "COMPLETED",
+  "FAILED",
+  "TIMED_OUT",
+  "INCOMPLETE",
+  "CANCELLED",
+] as const;
+export type ScanStatus = (typeof SCAN_STATUSES)[number];
+
+/** Scan statuses after which no processor may act on the record again. */
+export const TERMINAL_SCAN_STATUSES: ScanStatus[] = [
+  "COMPLETED",
+  "FAILED",
+  "TIMED_OUT",
+  "INCOMPLETE",
+  "CANCELLED",
+];
+
+export const SCAN_TRIGGERS = [
+  "MANUAL",
+  "SCHEDULE",
+  "PIPELINE_STAGE",
+  "COMMIT",
+  "PULL_REQUEST",
+] as const;
+export type ScanTrigger = (typeof SCAN_TRIGGERS)[number];
+
+/**
+ * Finding lifecycle statuses (B3). A finding is re-opened by going back to
+ * OPEN; FALSE_POSITIVE and WONT_FIX are accepted risks, never deletions.
+ */
+export const FINDING_STATUSES = [
+  "OPEN",
+  "CONFIRMED",
+  "FIXED",
+  "WONT_FIX",
+  "FALSE_POSITIVE",
+] as const;
+export type FindingStatus = (typeof FINDING_STATUSES)[number];
+
+/** Finding statuses that still count as open for policy gates (B6). */
+export const OPEN_FINDING_STATUSES: FindingStatus[] = ["OPEN", "CONFIRMED"];
+
+/**
+ * Verdict of a security release gate (B6). INSUFFICIENT_EVIDENCE means a
+ * mandatory scan is unavailable or incomplete — it is never treated as PASS.
+ */
+export const GATE_VERDICTS = ["PASS", "BLOCK", "INSUFFICIENT_EVIDENCE"] as const;
+export type GateVerdict = (typeof GATE_VERDICTS)[number];
+
+/**
+ * Gate verdict severity ordering: the worst verdict always wins when rules
+ * disagree (server-side, deterministic).
+ */
+export const GATE_VERDICT_RANK: Record<GateVerdict, number> = {
+  PASS: 0,
+  INSUFFICIENT_EVIDENCE: 1,
+  BLOCK: 2,
+};
+
+/** Policy rule kinds supported by the release gate (B6). */
+export const POLICY_RULE_TYPES = [
+  "MAX_FINDINGS",
+  "BLOCK_SECRET",
+  "REQUIRE_SCAN",
+] as const;
+export type PolicyRuleType = (typeof POLICY_RULE_TYPES)[number];
+
+/**
+ * Security notification event kinds (B7). Every event is recorded in the
+ * notification outbox BEFORE any delivery attempt — an outbox entry is
+ * never presented as an email successfully delivered.
+ */
+export const NOTIFICATION_EVENT_TYPES = [
+  "CRITICAL_FINDING",
+  "SECRET_DETECTED",
+  "SCAN_FAILED",
+  "GATE_BLOCKED",
+  "REMEDIATION_OVERDUE",
+  "ACCEPTED_RISK_EXPIRY",
+  "RISK_ACCEPTANCE_PENDING",
+] as const;
+export type NotificationEventType = (typeof NOTIFICATION_EVENT_TYPES)[number];
+
+/**
+ * Outbox delivery status (B7). PENDING = recorded but NOT delivered;
+ * SENT = the real provider accepted the email; FAILED = terminal.
+ */
+export const NOTIFICATION_STATUSES = ["PENDING", "SENT", "FAILED"] as const;
+export type NotificationStatus = (typeof NOTIFICATION_STATUSES)[number];
+
+// ---------------------------------------------------------------------------
+// Phase 3 stabilization — Security Workspace (products & engagements)
+// ---------------------------------------------------------------------------
+
+/**
+ * Security product (application) lifecycle. A product is the DefectDojo-style
+ * "application under test" grouping engagements, scans and findings; an
+ * INACTIVE product no longer accepts new engagements.
+ */
+export const PRODUCT_STATUSES = ["ACTIVE", "INACTIVE"] as const;
+export type ProductStatus = (typeof PRODUCT_STATUSES)[number];
+
+/**
+ * Security engagement lifecycle (DefectDojo-style): PLANNED = scheduled,
+ * ACTIVE = work in progress, CLOSED = completed/archived. Engagements group
+ * scan records ("tests") against one product.
+ */
+export const ENGAGEMENT_STATUSES = ["PLANNED", "ACTIVE", "CLOSED"] as const;
+export type EngagementStatus = (typeof ENGAGEMENT_STATUSES)[number];
+
+/**
+ * Risk acceptance workflow (B3/Part B). A WONT_FIX/FALSE_POSITIVE decision
+ * requested for a finding must be approved by another authorized user before
+ * the finding carries an accepted-risk deadline. DENIED acceptances never
+ * change the finding status.
+ */
+export const RISK_ACCEPTANCE_STATUSES = [
+  "PENDING_APPROVAL",
+  "APPROVED",
+  "DENIED",
+] as const;
+export type RiskAcceptanceStatus = (typeof RISK_ACCEPTANCE_STATUSES)[number];

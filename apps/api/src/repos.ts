@@ -7,13 +7,22 @@ import {
   EnvironmentKind,
   ExecutionStatus,
   ExecutionTrigger,
+  FindingStatus,
   IntegrationStatus,
+  NotificationEventType,
+  NotificationStatus,
   PipelineDefinitionDTO,
   PipelineStageType,
   PipelineStatus,
   ProjectStatus,
   ProviderMode,
   Role,
+  ScanOutcome,
+  ScannerKind,
+  ScanSeverity,
+  ScanStatus,
+  ScanTrigger,
+  SecurityPolicyRule,
   UserStatus,
   WebhookEventStatus,
 } from "@premortem/shared";
@@ -241,14 +250,22 @@ export interface StageExecutionDetail {
   type: PipelineStageType;
   provider?: string;
   status: ExecutionStatus;
-  /** Reference to the external run executing this stage. */
-  externalRef?: { provider: string; repo: string; runId?: number; url?: string };
+  /** Reference to the external run executing this stage (CI run or own scan). */
+  externalRef?: { provider?: string; repo?: string; runId?: number; url?: string; scanId?: string };
   /** Dispatch config snapshot (repo/workflowId/ref) recorded at trigger time. */
   config?: Record<string, unknown>;
   attempts: number;
   error?: string;
   startedAt?: Date;
   endedAt?: Date;
+  /**
+   * Set atomically by claimStageDispatch BEFORE the external dispatch call.
+   * A PENDING stage that already carries dispatchedAt was claimed by a
+   * process that crashed mid-flight — it must NEVER be re-dispatched.
+   */
+  dispatchedAt?: Date;
+  /** Set when a cancellation was requested from the provider (not confirmed). */
+  cancelRequestedAt?: Date;
 }
 
 export interface PipelineExecutionRecord {
@@ -261,12 +278,31 @@ export interface PipelineExecutionRecord {
   commitSha?: string;
   branch?: string;
   environmentId?: string;
+  /** Project the execution was triggered for — release gates are project-scoped (B6). */
+  projectId?: string;
   /** Reference to the PRIMARY external CI execution — never fabricated. */
   externalRef?: { provider: string; repo: string; runId?: number; url?: string };
   /** Per-stage status snapshot (stage id → status). */
   stageStatuses: Record<string, ExecutionStatus>;
   /** Per-stage details: external refs, attempts, errors, times. */
   stageDetails: StageExecutionDetail[];
+  /**
+   * Immutable published definition captured at trigger time — deferred stage
+   * dispatch (A1) always runs against this snapshot, never the live pipeline
+   * which may have been edited since.
+   */
+  definitionSnapshot?: PipelineDefinitionDTO;
+  /**
+   * Webhook event that triggered this execution (idempotency key — one
+   * execution per pipeline per event, enforced by a unique index).
+   */
+  sourceEventId?: string;
+  /** When a cancellation was requested from the provider (not yet confirmed). */
+  cancelRequestedAt?: Date;
+  /** Bounded counter for the stale-execution reconciliation sweep. */
+  recoveryAttempts?: number;
+  /** Trigger-time inputs, persisted for deferred stage dispatch + conditions. */
+  inputs?: Record<string, string>;
   error?: string;
   startedAt?: Date;
   endedAt?: Date;
@@ -286,6 +322,12 @@ export interface WebhookEventRecord {
   summary?: string;
   /** Non-sensitive event facts for trigger matching (repo/branch/commit). */
   metadata?: { repo?: string; branch?: string; commitSha?: string };
+  /** Set when the event was successfully handed to the queue. */
+  enqueuedAt?: Date;
+  /** Bounded re-enqueue counter for the recovery sweep. */
+  enqueueAttempts?: number;
+  /** Last enqueue/processing error (never payload content). */
+  error?: string;
   createdAt: Date;
   processedAt?: Date;
 }
@@ -306,6 +348,8 @@ export interface TenantRepo {
   findById(id: string): Promise<TenantRecord | null>;
   create(data: Pick<TenantRecord, "name" | "slug">): Promise<TenantRecord>;
   countDocuments(): Promise<number>;
+  /** B7 sweeps: bounded tenant iteration for cross-tenant notifications. */
+  list(opts: ListOptions): Promise<ListResult<TenantRecord>>;
 }
 
 export interface UserRepo {
@@ -587,6 +631,21 @@ export interface PipelineExecutionRepo {
     id: string,
     data: Partial<Omit<PipelineExecutionRecord, "id" | "tenantId" | "pipelineId" | "createdAt">>,
   ): Promise<void>;
+  /**
+   * Atomic dispatch claim (A1.7): sets dispatchedAt on the PENDING stage only
+   * while it is still unclaimed. Returns false when another process claimed
+   * it first — concurrent API/worker advances can never double-dispatch.
+   */
+  claimStageDispatch(id: string, stageId: string, at: Date): Promise<boolean>;
+  existsBySourceEvent(
+    tenantId: string,
+    sourceEventId: string,
+    pipelineId: string,
+  ): Promise<boolean>;
+  /** In-flight executions whose sync cadence was lost (worker restarts). */
+  listStaleNonTerminal(olderThan: Date, limit: number): Promise<PipelineExecutionRecord[]>;
+  /** Bounded recovery counter — returns the new value. */
+  bumpRecovery(id: string): Promise<number>;
   listByPipeline(
     pipelineId: string,
     opts: ListOptions,
@@ -610,11 +669,499 @@ export interface WebhookEventRepo {
   findById(id: string): Promise<WebhookEventRecord | null>;
   markStatus(id: string, status: WebhookEventStatus): Promise<void>;
   markProcessed(id: string): Promise<void>;
+  /** Records a successful queue hand-off (recovery sweep bookkeeping). */
+  markEnqueued(id: string, at: Date, attempts: number): Promise<void>;
+  /** Records a non-sensitive error on the event (never payload content). */
+  recordError(id: string, error: string): Promise<void>;
+  /**
+   * Recovery sweep (A2.4): RECEIVED events that never reached the queue —
+   * enqueuedAt unset and older than `olderThan`, or whose enqueue attempts
+   * were exhausted below the cap.
+   */
+  listPendingEnqueue(olderThan: Date, limit: number): Promise<WebhookEventRecord[]>;
   listByIntegration(
     integrationId: string,
     opts: ListOptions,
   ): Promise<ListResult<WebhookEventRecord>>;
   countByIntegration(integrationId: string): Promise<number>;
+  listByTenant(
+    tenantId: string,
+    opts: ListOptions,
+    filters: { status?: WebhookEventStatus; integrationId?: string },
+  ): Promise<ListResult<WebhookEventRecord>>;
+  countsByTenant(tenantId: string): Promise<Partial<Record<WebhookEventStatus, number>>>;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3 — Security Command Center repositories
+// ---------------------------------------------------------------------------
+
+/**
+ * A scan run in the Security Command Center. Holds counts and outcome only —
+ * finding contents live in the findings collection (B3), never here.
+ */
+export interface SecurityScanRecord {
+  id: string;
+  tenantId: string;
+  scanner: ScannerKind;
+  repository: string;
+  branch?: string;
+  commitSha?: string;
+  projectId?: string;
+  /** Security engagement (test group) this scan belongs to (Part B). */
+  engagementId?: string;
+  trigger: ScanTrigger;
+  triggerRef?: string;
+  status: ScanStatus;
+  outcome?: ScanOutcome;
+  findingsCount?: number;
+  severityCounts?: Partial<Record<ScanSeverity, number>>;
+  truncated?: boolean;
+  errorMessage?: string;
+  requestedBy?: string;
+  startedAt?: Date;
+  finishedAt?: Date;
+  /** Set once the findings of this scan were ingested (B3 idempotency). */
+  findingsIngestedAt?: Date;
+  /** Bounded counter for the scan recovery sweep (gap 6). */
+  recoveryAttempts?: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface SecurityScanRepo {
+  findById(id: string): Promise<SecurityScanRecord | null>;
+  findByTenantAndId(
+    tenantId: string,
+    id: string,
+  ): Promise<SecurityScanRecord | null>;
+  create(
+    data: Omit<SecurityScanRecord, "id" | "createdAt" | "updatedAt">,
+  ): Promise<SecurityScanRecord>;
+  update(
+    id: string,
+    data: Partial<Omit<SecurityScanRecord, "id" | "tenantId" | "createdAt">>,
+  ): Promise<void>;
+  list(
+    tenantId: string,
+    opts: ListOptions,
+    filters: {
+      projectId?: string;
+      scanner?: ScannerKind;
+      status?: ScanStatus;
+      engagementId?: string;
+      /** Restricts to scans created at or after this instant (B4 metrics). */
+      since?: Date;
+    },
+  ): Promise<ListResult<SecurityScanRecord>>;
+  countByTenant(tenantId: string): Promise<number>;
+  countByEngagement(tenantId: string, engagementId: string): Promise<number>;
+  /**
+   * Evidence query for release gates (B6): scans of one repository, newest
+   * first, optionally narrowed to branch / commit / scanner. Callers bound
+   * the result size; gate rules only need the most recent matching run.
+   */
+  listByRepository(
+    tenantId: string,
+    filters: {
+      repository: string;
+      branch?: string;
+      commitSha?: string;
+      scanner?: ScannerKind;
+    },
+    limit: number,
+  ): Promise<SecurityScanRecord[]>;
+  /**
+   * Scan recovery (gap 6): non-terminal scans whose worker cadence was lost
+   * (worker restart, broker outage). Bounded per call.
+   */
+  listStaleNonTerminal(olderThan: Date, limit: number): Promise<SecurityScanRecord[]>;
+  /** Bounded recovery counter — returns the new value. */
+  bumpRecovery(id: string): Promise<number>;
+  /**
+   * Ingestion recovery (gap 3/gap 6): COMPLETED scans with findings whose
+   * ingestion job was lost before `findingsIngestedAt` was recorded. Bounded
+   * per call; recovery sweeps re-enqueue them from the persisted artifact.
+   */
+  listCompletedUnIngested(limit: number): Promise<SecurityScanRecord[]>;
+  /** Scans with a terminal failure outcome since the cutoff (Part B report). */
+  countFailedSince(tenantId: string, since: Date): Promise<number>;
+}
+
+/**
+ * Durable scan findings artifact (gap 3): persisted before the scan is
+ * marked COMPLETED so ingestion can always be re-driven from the database.
+ * Findings are normalized and evidence-redacted upstream.
+ */
+export interface SecurityScanArtifactRecord {
+  id: string;
+  tenantId: string;
+  scanId: string;
+  findings: unknown[];
+  truncated: boolean;
+  createdAt: Date;
+}
+
+export interface SecurityScanArtifactRepo {
+  create(data: {
+    tenantId: string;
+    scanId: string;
+    findings: unknown[];
+    truncated: boolean;
+  }): Promise<SecurityScanArtifactRecord>;
+  findByTenantAndScan(
+    tenantId: string,
+    scanId: string,
+  ): Promise<SecurityScanArtifactRecord | null>;
+  /** Retention: removes artifacts whose scan no longer exists (cascade). */
+  deleteByScanIds(scanIds: string[]): Promise<number>;
+}
+
+/**
+ * A normalized scanner finding (B3). One record per deduplicated occurrence;
+ * repeated findings from later scans bump `lastSeenAt` instead of cloning.
+ * Secret evidence is already redacted by the scanner adapter.
+ */
+export interface SecurityFindingRecord {
+  id: string;
+  tenantId: string;
+  scanId: string;
+  /** Deterministic identity for dedup — never exposed in DTOs. */
+  dedupKey: string;
+  scanner: ScannerKind;
+  ruleId: string;
+  severity: ScanSeverity;
+  filePath?: string;
+  line?: number;
+  message?: string;
+  evidence?: string;
+  reference?: string;
+  repository: string;
+  branch?: string;
+  commitSha?: string;
+  projectId?: string;
+  /** Engagement (test group) of the producing scan (Part B). */
+  engagementId?: string;
+  status: FindingStatus;
+  /** Accepted-risk deadline (B3/B7) — set only for WONT_FIX/FALSE_POSITIVE. */
+  acceptedRiskExpiresAt?: Date;
+  /** Finding assignment (Part B) — user id. */
+  assignedTo?: string;
+  /** Most recent remediation note (Part B). */
+  remediationNote?: string;
+  /** Risk acceptance workflow state (Part B). */
+  riskAcceptance?: {
+    status: "PENDING_APPROVAL" | "APPROVED" | "DENIED";
+    requestedStatus: "WONT_FIX" | "FALSE_POSITIVE";
+    reason: string;
+    requestedById?: string;
+    requestedAt?: Date;
+    approvedById?: string;
+    approvedAt?: Date;
+    decisionNote?: string;
+    expiresAt?: Date;
+  };
+  /** Status-transition history — reopened/resolved trail (Part B). */
+  history: SecurityFindingHistoryEntry[];
+  firstSeenAt: Date;
+  lastSeenAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** One entry of a finding's history (reopened/resolved transitions). */
+export interface SecurityFindingHistoryEntry {
+  action: string;
+  from?: string;
+  to?: string;
+  actorId?: string;
+  actorEmail?: string;
+  note?: string;
+  at: Date;
+}
+
+export interface SecurityFindingRepo {
+  findById(id: string): Promise<SecurityFindingRecord | null>;
+  findByTenantAndId(tenantId: string, id: string): Promise<SecurityFindingRecord | null>;
+  /**
+   * Bulk upsert keyed on (tenantId, dedupKey). Existing rows bump
+   * lastSeenAt; new rows are inserted with status OPEN. Re-reported FIXED
+   * findings are re-opened; accepted risks are re-opened only when their
+   * acceptance expired (Part B lifecycle).
+   */
+  upsertMany(
+    items: Omit<
+      SecurityFindingRecord,
+      "id" | "status" | "acceptedRiskExpiresAt" | "assignedTo" | "remediationNote" | "riskAcceptance" | "history" | "firstSeenAt" | "lastSeenAt" | "createdAt" | "updatedAt"
+    >[],
+  ): Promise<{
+    created: number;
+    updated: number;
+    reopened: number;
+    createdRecords: SecurityFindingRecord[];
+  }>;
+  /**
+   * Status transition. `acceptedRiskExpiresAt` sets/clears the accepted-risk
+   * deadline: null clears it (status moved out of WONT_FIX/FALSE_POSITIVE).
+   * A history entry is appended for the transition (Part B).
+   */
+  updateStatus(
+    id: string,
+    status: FindingStatus,
+    acceptedRiskExpiresAt?: Date | null,
+    historyEntry?: SecurityFindingHistoryEntry,
+  ): Promise<void>;
+  /** Assignment (Part B) — null clears the assignment. */
+  updateAssignment(
+    id: string,
+    assignedTo: string | null,
+    historyEntry: SecurityFindingHistoryEntry,
+  ): Promise<void>;
+  /** Remediation tracking (Part B) — appends note + history entry. */
+  updateRemediation(
+    id: string,
+    note: string,
+    historyEntry: SecurityFindingHistoryEntry,
+  ): Promise<void>;
+  /** Risk acceptance workflow transitions (Part B). */
+  updateRiskAcceptance(
+    id: string,
+    riskAcceptance: NonNullable<SecurityFindingRecord["riskAcceptance"]>,
+    status: FindingStatus,
+    acceptedRiskExpiresAt: Date | null,
+    historyEntry: SecurityFindingHistoryEntry,
+  ): Promise<void>;
+  list(
+    tenantId: string,
+    opts: ListOptions,
+    filters: {
+      status?: FindingStatus;
+      severity?: ScanSeverity;
+      scanner?: ScannerKind;
+      scanId?: string;
+      projectId?: string;
+      engagementId?: string;
+      assignedTo?: string;
+      q?: string;
+    },
+  ): Promise<ListResult<SecurityFindingRecord>>;
+  countsByTenant(tenantId: string): Promise<{
+    bySeverity: Partial<Record<ScanSeverity, number>>;
+    byStatus: Partial<Record<FindingStatus, number>>;
+  }>;
+  /** Open (OPEN/CONFIRMED) findings grouped by scanner (Part B dashboard). */
+  countOpenByScanner(tenantId: string): Promise<Partial<Record<ScannerKind, number>>>;
+  /** Open (OPEN/CONFIRMED) findings grouped by severity (Part B report). */
+  countOpenBySeverity(tenantId: string): Promise<Partial<Record<ScanSeverity, number>>>;
+  /** Open (OPEN/CONFIRMED) findings grouped by repository (Part B dashboard). */
+  countOpenByRepositoryAll(tenantId: string, limit: number): Promise<Record<string, number>>;
+  /** Findings resolved (FIXED) since the cutoff (Part B dashboard). */
+  countResolvedSince(tenantId: string, since: Date): Promise<number>;
+  countByTenant(tenantId: string): Promise<number>;
+  countOpenByEngagement(tenantId: string, engagementId: string): Promise<number>;
+  countOpenByProduct(tenantId: string, repositories: string[]): Promise<number>;
+  /** B9 retention: removes findings last seen before the cutoff. */
+  deleteOlderThan(tenantId: string, olderThan: Date): Promise<number>;
+  /**
+   * Evidence query for release gates (B6): counts findings that are still
+   * open (OPEN/CONFIRMED) in one repository. `severities` is the inclusive
+   * threshold set computed by the caller from SCAN_SEVERITY_RANK.
+   */
+  countOpenByRepository(
+    tenantId: string,
+    filters: { repository: string; scanner?: ScannerKind; severities?: ScanSeverity[] },
+  ): Promise<number>;
+  /** B7 sweep query: open findings (OPEN/CONFIRMED) older than `openedBefore`. */
+  listOverdueOpen(
+    tenantId: string,
+    openedBefore: Date,
+    limit: number,
+  ): Promise<SecurityFindingRecord[]>;
+  /** B7 sweep query: accepted risks (WONT_FIX/FALSE_POSITIVE) whose expiry passed. */
+  listExpiredAcceptedRisks(
+    tenantId: string,
+    now: Date,
+    limit: number,
+  ): Promise<SecurityFindingRecord[]>;
+}
+
+/**
+ * A security product (application) — Part B workspace grouping unit.
+ */
+export interface SecurityProductRecord {
+  id: string;
+  tenantId: string;
+  name: string;
+  description?: string;
+  businessCriticality: BusinessCriticality;
+  keyContact?: string;
+  productType?: string;
+  repository?: string;
+  projectId?: string;
+  tags: string[];
+  status: "ACTIVE" | "INACTIVE";
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface SecurityProductRepo {
+  findById(id: string): Promise<SecurityProductRecord | null>;
+  findByTenantAndId(tenantId: string, id: string): Promise<SecurityProductRecord | null>;
+  create(
+    data: Omit<SecurityProductRecord, "id" | "createdAt" | "updatedAt">,
+  ): Promise<SecurityProductRecord>;
+  update(
+    id: string,
+    data: Partial<Omit<SecurityProductRecord, "id" | "tenantId" | "createdAt">>,
+  ): Promise<void>;
+  remove(id: string): Promise<void>;
+  list(
+    tenantId: string,
+    opts: ListOptions,
+    filters: { q?: string; status?: "ACTIVE" | "INACTIVE" },
+  ): Promise<ListResult<SecurityProductRecord>>;
+  countByTenant(tenantId: string, status?: "ACTIVE" | "INACTIVE"): Promise<number>;
+}
+
+/**
+ * A security engagement — a bounded security activity against one product.
+ */
+export interface SecurityEngagementRecord {
+  id: string;
+  tenantId: string;
+  productId: string;
+  name: string;
+  description?: string;
+  leadUserId?: string;
+  startDate?: Date;
+  endDate?: Date;
+  repository?: string;
+  branch?: string;
+  status: "PLANNED" | "ACTIVE" | "CLOSED";
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface SecurityEngagementRepo {
+  findById(id: string): Promise<SecurityEngagementRecord | null>;
+  findByTenantAndId(
+    tenantId: string,
+    id: string,
+  ): Promise<SecurityEngagementRecord | null>;
+  create(
+    data: Omit<SecurityEngagementRecord, "id" | "createdAt" | "updatedAt">,
+  ): Promise<SecurityEngagementRecord>;
+  update(
+    id: string,
+    data: Partial<Omit<SecurityEngagementRecord, "id" | "tenantId" | "createdAt">>,
+  ): Promise<void>;
+  remove(id: string): Promise<void>;
+  list(
+    tenantId: string,
+    opts: ListOptions,
+    filters: { productId?: string; status?: "PLANNED" | "ACTIVE" | "CLOSED" },
+  ): Promise<ListResult<SecurityEngagementRecord>>;
+  countByTenant(tenantId: string): Promise<number>;
+  countByProduct(tenantId: string, productId: string): Promise<number>;
+  countActiveByTenant(tenantId: string): Promise<number>;
+}
+
+/**
+ * A configurable security policy (B6). Rules are evaluated server-side by
+ * the release gate; nothing here is ever trusted from a client verdict.
+ */
+export interface SecurityPolicyRecord {
+  id: string;
+  tenantId: string;
+  name: string;
+  description?: string;
+  /** When set, the policy only applies to releases of this project. */
+  projectId?: string;
+  rules: SecurityPolicyRule[];
+  enabled: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface SecurityPolicyRepo {
+  findById(id: string): Promise<SecurityPolicyRecord | null>;
+  findByTenantAndId(tenantId: string, id: string): Promise<SecurityPolicyRecord | null>;
+  create(
+    data: Omit<SecurityPolicyRecord, "id" | "createdAt" | "updatedAt">,
+  ): Promise<SecurityPolicyRecord>;
+  update(
+    id: string,
+    data: Partial<Omit<SecurityPolicyRecord, "id" | "tenantId" | "createdAt">>,
+  ): Promise<void>;
+  delete(id: string): Promise<void>;
+  listByTenant(
+    tenantId: string,
+    opts: ListOptions,
+    filters: { projectId?: string; enabled?: boolean },
+  ): Promise<ListResult<SecurityPolicyRecord>>;
+  countByTenant(tenantId: string): Promise<number>;
+}
+
+/**
+ * A security notification outbox entry (B7). PENDING means the email has
+ * NOT been delivered; only a successful provider call moves it to SENT.
+ * Bodies are redacted by construction — they never contain secret contents.
+ */
+export interface SecurityNotificationRecord {
+  id: string;
+  tenantId: string;
+  eventType: NotificationEventType;
+  /** Deterministic dedup key — one outbox entry per (tenantId, dedupKey). */
+  dedupKey: string;
+  subject: string;
+  body: string;
+  recipientEmail: string;
+  status: NotificationStatus;
+  attempts: number;
+  sentAt?: Date;
+  lastError?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface SecurityNotificationRepo {
+  findById(id: string): Promise<SecurityNotificationRecord | null>;
+  findByTenantAndId(
+    tenantId: string,
+    id: string,
+  ): Promise<SecurityNotificationRecord | null>;
+  /**
+   * Idempotent insert keyed on (tenantId, dedupKey): returns
+   * `created: false` for duplicates instead of inserting a second entry.
+   */
+  create(
+    data: Omit<
+      SecurityNotificationRecord,
+      "id" | "status" | "attempts" | "createdAt" | "updatedAt"
+    >,
+  ): Promise<{ record: SecurityNotificationRecord; created: boolean }>;
+  /**
+   * Atomic attempt claim: increments attempts (and optionally records the
+   * error) only while the entry is still PENDING. Returns null when another
+   * process already moved it to a terminal status.
+   */
+  recordAttempt(id: string, error?: string): Promise<SecurityNotificationRecord | null>;
+    /** Persists the error of the current attempt WITHOUT incrementing attempts. */
+    recordError(id: string, error: string): Promise<SecurityNotificationRecord | null>;
+  /** Marks SENT with a timestamp — returns false when already terminal. */
+  markSent(id: string): Promise<boolean>;
+  /** Marks FAILED with the last error — returns false when already terminal. */
+  markFailed(id: string, error: string): Promise<boolean>;
+  listByTenant(
+    tenantId: string,
+    opts: ListOptions,
+    filters: { status?: NotificationStatus; eventType?: NotificationEventType },
+  ): Promise<ListResult<SecurityNotificationRecord>>;
+  countByTenant(tenantId: string): Promise<number>;
+  /** Delivery-sweep recovery (B7): PENDING entries stuck before `olderThan`. */
+  listPendingDelivery(olderThan: Date, limit: number): Promise<SecurityNotificationRecord[]>;
+  /** B9 retention: removes terminal notifications older than the cutoff. */
+  deleteOlderThan(tenantId: string, olderThan: Date): Promise<number>;
 }
 
 /** The complete persistence surface required by the API. */
@@ -638,4 +1185,11 @@ export interface Db {
   pipelineVersions: PipelineVersionRepo;
   pipelineExecutions: PipelineExecutionRepo;
   webhookEvents: WebhookEventRepo;
+  securityScans: SecurityScanRepo;
+  securityScanArtifacts: SecurityScanArtifactRepo;
+  securityFindings: SecurityFindingRepo;
+  securityPolicies: SecurityPolicyRepo;
+  securityNotifications: SecurityNotificationRepo;
+  securityProducts: SecurityProductRepo;
+  securityEngagements: SecurityEngagementRepo;
 }

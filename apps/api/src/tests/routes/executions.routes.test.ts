@@ -292,7 +292,7 @@ describe("Pipeline execution API (Phase 2, Task 4)", () => {
     expect(fresh.body.commitSha).toBe("abc123def456");
   });
 
-  it("cancels a running execution and rejects a second cancel", async () => {
+  it("cancels via provider confirmation (CANCELLING → CANCELLED) and rejects a second cancel", async () => {
     stub.setRun("in_progress", null);
     const triggered = await api
       .post(`/api/v1/pipelines/${state.publishedPipelineId}/executions`)
@@ -302,11 +302,27 @@ describe("Pipeline execution API (Phase 2, Task 4)", () => {
     const id = triggered.body.id as string;
     expect(triggered.body.status).toBe("RUNNING");
 
-    const cancelled = await api.post(`/api/v1/executions/${id}/cancel`).set(auth()).expect(200);
-    expect(cancelled.body.status).toBe("CANCELLED");
-    expect(cancelled.body.endedAt).toBeTruthy();
+    // A requested cancellation is CANCELLING until the provider confirms (A3).
+    const cancelRequest = await api.post(`/api/v1/executions/${id}/cancel`).set(auth()).expect(200);
+    expect(cancelRequest.body.status).toBe("CANCELLING");
+    expect(cancelRequest.body.endedAt).toBeFalsy();
     expect(
-      (cancelled.body.stageDetails as { status: string }[]).every(
+      (cancelRequest.body.stageDetails as { status: string }[]).some(
+        (d) => d.status === "CANCELLING",
+      ),
+    ).toBe(true);
+
+    // Provider still reports the run in progress — stays CANCELLING.
+    const stillCancelling = await api.post(`/api/v1/executions/${id}/sync`).set(auth()).expect(200);
+    expect(stillCancelling.body.status).toBe("CANCELLING");
+
+    // Provider confirms the cancellation — only now is it CANCELLED.
+    stub.setRun("completed", "cancelled");
+    const confirmed = await api.post(`/api/v1/executions/${id}/sync`).set(auth()).expect(200);
+    expect(confirmed.body.status).toBe("CANCELLED");
+    expect(confirmed.body.endedAt).toBeTruthy();
+    expect(
+      (confirmed.body.stageDetails as { status: string }[]).every(
         (d) => d.status === "CANCELLED" || d.status === "SUCCEEDED",
       ),
     ).toBe(true);

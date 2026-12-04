@@ -134,3 +134,45 @@ Record of technical decisions made during implementation. Each entry follows the
 - **Rationale & trade-offs**: This is a BullMQ requirement, not a preference; `null` lets ioredis keep blocking commands alive across transient Redis hiccups, which is exactly what a worker wants. Producers (Queue.add) work with either setting.
 - **Rejected alternatives**: `maxRetriesPerRequest: 1` (worker boot failure, observed live during Phase 2 verification), separate producer/consumer clients (unnecessary complexity at this scale).
 - **Applicability & expiry**: Until BullMQ changes its requirement; apply to any future worker connection.
+
+## ADR-020: Scanner SDK as its own workspace with a hardened subprocess runner
+
+- **Conclusion**: Scanner adapters (Semgrep/Trivy/Gitleaks) live in `packages/scanners` (`@premortem/scanners`) and execute scanner CLIs as child processes through a hardened runner: `shell: false` (no shell interpolation), environment whitelist, bounded stdout/stderr (16 MiB default), configurable timeout (15 min default) with SIGTERM → SIGKILL escalation, and exit-code mapping to scan outcomes. Adapters normalize raw output (JSON/SARIF) into a common finding shape and redact secret evidence before it ever leaves the package.
+- **Rationale & trade-offs**: Scanning happens on the worker, not the API; a dedicated package mirrors the `packages/connectors` pattern (ADR-014). The runner is the security boundary around untrusted CLI output — no shell, no inherited environment, no network grants, hard caps on output and time. Trade-off: we run vendor CLIs as processes instead of libraries, which ties us to their exit-code/output contracts (covered by contract tests).
+- **Rejected alternatives**: In-process scanner libraries (version-lag and native-build pain; gitleaks has no stable library), remote SaaS scan APIs (requires external service + network egress before Phase 8), shell-based `exec` (violates ADR-015's spirit — shell injection surface).
+- **Applicability & expiry**: Entire Phase 3 lifetime; revisit binary distribution (pinned versions, container images) in Phase 8.
+
+## ADR-021: Finding dedup on a unique (tenantId, dedupKey) index; upserts never mix $set paths with $setOnInsert
+
+- **Conclusion**: A finding's identity is its `dedupKey` (scanner + rule + file/line + repository, hashed deterministically). The Mongo repository enforces uniqueness with a compound unique index on `(tenantId, dedupKey)` and ingests via `bulkWrite` upserts — new rows insert with `status: OPEN`; re-reports bump `lastSeenAt` and refresh `scanId`/`severity`/`commitSha` without cloning. Duplicate notification outbox entries are likewise unique on `(tenantId, dedupKey)` (B7 idempotency).
+- **Rationale & trade-offs**: Dedup must survive restarts and concurrency — only a database unique index guarantees that; in-memory fakes cannot. The live-MongoDB integration suite (Task C item 11) proved the value: it exposed that `scanId`/`severity`/`commitSha` were listed in both `$set` and `$setOnInsert` (Mongo rejects a path present in both operators on the insert path — "would create a conflict"), and that the timestamps plugin's injected `updatedAt` collided with an explicit `$setOnInsert.updatedAt` the same way. Every new-finding ingestion was broken and only real-database tests caught it.
+- **Rejected alternatives**: Application-level dedup checks (race conditions), per-finding documents without an index (unbounded growth).
+- **Applicability & expiry**: Entire project lifetime. **Hardening note**: Mongoose builds unique indexes asynchronously when models compile, so idempotency guarantees (A1/A2/B3/B7) have a startup race window; awaiting `Model.init()` (or `createIndexes()`) at startup is the recommended fix — deliberately deferred so a dirty database cannot block API startup, revisit in Phase 8.
+
+## ADR-022: Security notifications use a durable outbox — PENDING means "not sent"
+
+- **Conclusion**: Security email alerts are persisted outbox records (`securityNotifications`) that start PENDING and move to SENT only after the real email provider accepts the message; failures record `lastError` and cap attempts (3) before a terminal FAILED. A worker (`notification-delivery`) delivers pending entries, and a periodic sweep re-enqueues PENDING entries stuck past a staleness threshold. No provider configured? Entries honestly reach FAILED with an explanatory error — never silently "sent".
+- **Rationale & trade-offs**: Honest delivery state is a spec requirement ("do not report as sent unless sent"). The outbox pattern gives at-least-once delivery with bounded retries and survives worker crashes (delivery state is in Mongo, not in memory). Trade-off: emails are asynchronous (eventual delivery), and duplicate emails are possible if the provider accepts but the SENT update fails — acceptable for security alerts, documented.
+- **Rejected alternatives**: Direct in-request sending (latency + no retry), worker-only in-memory retry (lost on crash), marking SENT on provider-call-attempt (dishonest).
+- **Applicability & expiry**: Phase 3 security alerts; reuse the pattern for general notifications (Phase 6).
+
+## ADR-023: Release gates evaluate deterministically, server-side only
+
+- **Conclusion**: Security policies (per tenant, optionally per project) are rule sets (`MAX_FINDINGS` severity thresholds, `BLOCK_SECRET`) evaluated exclusively by `SecurityPolicyService` from persisted evidence (open findings counts, secret findings) at deployment time. Clients can never submit a verdict — the gate route returns a computed decision with rule-by-rule results. Unknown severities can never satisfy a threshold (schema-enforced).
+- **Rationale & trade-offs**: A client-computed gate is trivially bypassable; a server-side deterministic evaluation from the database is auditable and testable. Keeping evidence queries narrow (counts, not result sets) keeps gate evaluation cheap. Trade-off: gate semantics are fixed rule types until more rule kinds are needed.
+- **Rejected alternatives**: Client-side policy evaluation (security hole), generic expression engines (attack surface + nondeterminism), evaluation during pipeline publish only (doesn't gate actual releases).
+- **Applicability & expiry**: Phase 3 and beyond; extend rule types when Phase 5 deployment governance lands.
+
+## ADR-024: DefectDojo integration is a documented deferral
+
+- **Conclusion**: B8 (optional DefectDojo adapter) is deferred with a written rationale in `docs/DEFECTDOJO_DEFERRAL.md`. The existing primitives (secret store for API keys, `IntegrationRecord`-style config, outbox pattern for async export, SSRF-guarded HTTP client, audit sink) make a later adapter additive — no schema or API changes required.
+- **Rationale & trade-offs**: DefectDojo is optional in the spec and there is no operator endpoint or deployment target in this environment; building an unverifiable adapter would violate the no-fabrication rule. Deferral documents the intended design so the work can resume without re-deciding anything.
+- **Rejected alternatives**: Unverifiable adapter code (dead code), claiming completion (dishonest).
+- **Applicability & expiry**: Until a DefectDojo instance is available for verification; revisit with Phase 5/6 integration work.
+
+## ADR-025: Retention sweeps are tenant-scoped, terminal-only, and audited
+
+- **Conclusion**: The worker runs a daily sweep (startup + 24 h interval) that iterates ACTIVE tenants and purges: findings last seen before `FINDINGS_RETENTION_DAYS` (default 90) and notifications in a terminal state (SENT/FAILED) older than `NOTIFICATION_RETENTION_DAYS` (default 30). PENDING notifications are never purged; every purge writes an audit record (`security.findings.purged` / `security.notifications.purged`). Per-tenant failures are isolated and logged — one tenant's error never aborts the sweep.
+- **Rationale & trade-offs**: Unbounded finding/notification growth is an operational hazard (B9). Scoping deletion by tenant and terminal status preserves data-ownership guarantees and delivery guarantees (a PENDING email is still owed). Trade-off: sweeps add background load — they are bounded (tenant page size 100) and idempotent.
+- **Rejected alternatives**: Single global delete (breaks tenant isolation + audit), purging PENDING notifications (loses owed deliveries), no retention at all (unbounded growth).
+- **Applicability & expiry**: Phase 3 onward; retention days are configurable via worker env and may become per-tenant policy later.

@@ -58,6 +58,16 @@ const envSchema = z.object({
   LOG_LEVEL: z
     .enum(["fatal", "error", "warn", "info", "debug", "trace"])
     .default("info"),
+  /**
+   * Optional email delivery provider (B7): an HTTP-webhook endpoint that
+   * receives outbox emails (POST with to/from/subject/text). When unset,
+   * notifications are still recorded in the outbox and delivery attempts
+   * terminate FAILED — they are never faked as delivered.
+   */
+  NOTIFICATION_PROVIDER_URL: optionalSecret.pipe(z.string().url().optional()),
+  /** Optional bearer token sent to the provider — never logged or exposed. */
+  NOTIFICATION_PROVIDER_TOKEN: optionalSecret,
+  NOTIFICATION_FROM_EMAIL: z.string().email().default("security@premortem.local"),
 });
 
 export type AppConfig = z.infer<typeof envSchema> & {
@@ -100,6 +110,14 @@ function assertProductionSafe(cfg: z.infer<typeof envSchema>): void {
   if (cfg.ALLOW_FIRST_USER_REGISTRATION) {
     problems.push(
       "ALLOW_FIRST_USER_REGISTRATION is a development-only convenience and must be false in production",
+    );
+  }
+  if (
+    cfg.NOTIFICATION_PROVIDER_URL &&
+    !cfg.NOTIFICATION_PROVIDER_URL.startsWith("https://")
+  ) {
+    problems.push(
+      "NOTIFICATION_PROVIDER_URL must be an HTTPS endpoint in production",
     );
   }
   if (problems.length > 0) {

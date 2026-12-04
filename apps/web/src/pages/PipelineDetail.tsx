@@ -28,6 +28,7 @@ import {
   PipelineValidationIssue,
   PIPELINE_STAGE_LABELS,
   PIPELINE_STAGE_TYPES,
+  SCAN_STAGE_TYPES,
   STAGE_AVAILABILITY,
   STAGE_REQUIRED_CATEGORY,
 } from "@premortem/shared";
@@ -617,6 +618,10 @@ function StageInspector({
   const data = node.data;
   const unavailable = !STAGE_AVAILABILITY[data.stageType];
   const requiredCategory = STAGE_REQUIRED_CATEGORY[data.stageType];
+  const isScanStage = SCAN_STAGE_TYPES.includes(data.stageType);
+  // The DEPLOYMENT stage is the platform's security release gate (B6): no CD
+  // connector performs it, so a provider is optional like scan stages.
+  const isDeploymentStage = data.stageType === "DEPLOYMENT";
 
   return (
     <div className="space-y-4">
@@ -642,9 +647,13 @@ function StageInspector({
         <Label>
           Provider{requiredCategory ? ` (${CONNECTOR_CATEGORY_LABELS[requiredCategory]})` : ""}
         </Label>
-        {requiredCategory === "NOTIFICATIONS" && (
+        {(requiredCategory === "NOTIFICATIONS" || isScanStage || isDeploymentStage) && (
           <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">
-            Optional — notification stages fall back to platform status events.
+            {isDeploymentStage
+              ? "Optional — the DEPLOYMENT stage is the platform's security release gate."
+              : isScanStage
+                ? "Optional — scan stages run on the platform's isolated scan workers."
+                : "Optional — notification stages fall back to platform status events."}
           </p>
         )}
         <Select
@@ -659,15 +668,22 @@ function StageInspector({
             </option>
           ))}
         </Select>
-        {requiredCategory && requiredCategory !== "NOTIFICATIONS" && providers.length === 0 && (
-          <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
-            No enabled {requiredCategory} integrations yet — add one in Integrations before
-            publishing.
-          </p>
-        )}
+        {requiredCategory &&
+          requiredCategory !== "NOTIFICATIONS" &&
+          !isScanStage &&
+          !isDeploymentStage &&
+          providers.length === 0 && (
+            <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
+              No enabled {requiredCategory} integrations yet — add one in Integrations before
+              publishing.
+            </p>
+          )}
       </div>
 
-      {(requiredCategory === "SCM" || requiredCategory === "CI") && (
+      {(requiredCategory === "SCM" ||
+        requiredCategory === "CI" ||
+        isScanStage ||
+        isDeploymentStage) && (
         <div>
           <Label>Repository (owner/repo)</Label>
           <Input
@@ -677,10 +693,23 @@ function StageInspector({
             onChange={(event) => onChange({ repo: event.target.value || undefined })}
           />
           <p className="mt-1 text-xs text-slate-400 dark:text-slate-500">
-            {requiredCategory === "SCM"
-              ? "Verified against the provider at run time."
-              : "Repository whose Actions workflow executes this stage."}
+            {isDeploymentStage
+              ? "Required — the release gate evaluates security policies against this repository's scan evidence."
+              : isScanStage
+                ? "Cloned and scanned by the platform's isolated scan workers."
+                : requiredCategory === "SCM"
+                  ? "Verified against the provider at run time."
+                  : "Repository whose Actions workflow executes this stage."}
           </p>
+        </div>
+      )}
+
+      {isDeploymentStage && (
+        <div className="rounded-md bg-slate-50 p-3 text-xs leading-relaxed text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+          The DEPLOYMENT stage is the platform's security release gate. At run time every
+          applicable security policy is evaluated server-side against real scan evidence: a BLOCK
+          or missing evidence fails the stage and downstream stages are skipped. The gate itself
+          never performs or claims a deployment.
         </div>
       )}
 

@@ -231,7 +231,7 @@ describe("Pipeline Studio API (Phase 2, Task 4)", () => {
         .set(auth())
         .send({
           definition: {
-            stages: [{ id: "scan", name: "SAST scan", type: "SAST_SCAN" }],
+            stages: [{ id: "assess", name: "Pre-mortem assessment", type: "PRE_MORTEM_ASSESSMENT" }],
             connections: [],
           },
         })
@@ -292,13 +292,41 @@ describe("Pipeline Studio API (Phase 2, Task 4)", () => {
       const { res } = await createAndTryPublish({
         stages: [
           { id: "checkout", name: "Checkout", type: "SCM_CHECKOUT", provider: "gh-scm", config: {} },
+          { id: "assess", name: "Assessment", type: "PRE_MORTEM_ASSESSMENT", config: {} },
+        ],
+        connections: [{ from: "checkout", to: "assess" }],
+      });
+      expect(res.status).toBe(400);
+      expect((res.body.error.details.issues as { code: string }[]).map((i) => i.code)).toContain(
+        "stage_unavailable",
+      );
+    });
+
+    it("publishes security scan stages without a provider (platform-internal scan workers)", async () => {
+      const { res } = await createAndTryPublish({
+        stages: [
+          { id: "checkout", name: "Checkout", type: "SCM_CHECKOUT", provider: "gh-scm", config: {} },
+          { id: "sast", name: "SAST", type: "SAST_SCAN", config: { repo: "hemas/payments" } },
+          { id: "sca", name: "SCA", type: "SCA_SCAN", config: { repo: "hemas/payments" } },
+          { id: "secrets", name: "Secrets", type: "SECRET_SCAN", config: { repo: "hemas/payments" } },
+        ],
+        connections: [{ from: "checkout", to: "sast" }, { from: "sast", to: "sca" }, { from: "sca", to: "secrets" }],
+      });
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe("PUBLISHED");
+    });
+
+    it("rejects a security scan stage pointing at a non-scanning provider", async () => {
+      const { res } = await createAndTryPublish({
+        stages: [
+          { id: "checkout", name: "Checkout", type: "SCM_CHECKOUT", provider: "gh-scm", config: {} },
           { id: "sast", name: "SAST", type: "SAST_SCAN", provider: "gh-ci", config: {} },
         ],
         connections: [{ from: "checkout", to: "sast" }],
       });
       expect(res.status).toBe(400);
       expect((res.body.error.details.issues as { code: string }[]).map((i) => i.code)).toContain(
-        "stage_unavailable",
+        "provider_wrong_category",
       );
     });
 

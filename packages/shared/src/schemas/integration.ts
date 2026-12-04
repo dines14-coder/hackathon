@@ -7,6 +7,7 @@ import {
   ExecutionTrigger,
   PipelineStageType,
   PIPELINE_STAGE_TYPES,
+  SCAN_STAGE_TYPES,
   STAGE_AVAILABILITY,
 } from "../enums";
 
@@ -228,6 +229,7 @@ export interface PipelineValidationIssue {
     | "provider_missing"
     | "provider_wrong_category"
     | "provider_not_enabled"
+    | "deployment_repo_missing"
     | "empty_pipeline";
   message: string;
   path: string;
@@ -262,7 +264,16 @@ export interface AvailableProvider {
  * run as well (used at publish time).
  */
 export function validatePipelineDefinition(
-  definition: { stages: { id: string; name: string; type: PipelineStageType; provider?: string }[]; connections: { from: string; to: string }[] },
+  definition: {
+    stages: {
+      id: string;
+      name: string;
+      type: PipelineStageType;
+      provider?: string;
+      config?: Record<string, unknown>;
+    }[];
+    connections: { from: string; to: string }[];
+  },
   availableProviders?: AvailableProvider[],
 ): PipelineValidationIssue[] {
   const issues: PipelineValidationIssue[] = [];
@@ -363,14 +374,37 @@ export function validatePipelineDefinition(
     if (!STAGE_AVAILABILITY[stage.type]) {
       issues.push({
         code: "stage_unavailable",
-        message: `Stage "${stage.name}" (${stage.type}) has no execution backend in Phase 2 and cannot be published yet`,
+        message: `Stage "${stage.name}" (${stage.type}) has no execution backend yet and cannot be published`,
         path: `stages.${stage.id}.type`,
       });
       continue;
     }
     const required = STAGE_REQUIRED_CATEGORY[stage.type];
-    if (required === "NOTIFICATIONS") {
-      // Notification stages may run without a dedicated connector (status events).
+    // The release gate (B6) can never evaluate without a repository: the
+    // DEPLOYMENT stage must fail at publish time rather than every run.
+    if (stage.type === "DEPLOYMENT") {
+      const repo = typeof stage.config?.repo === "string" ? stage.config.repo.trim() : "";
+      if (!repo) {
+        issues.push({
+          code: "deployment_repo_missing",
+          message: `Stage "${stage.name}" requires config.repo — the security release gate evaluates policies against it`,
+          path: `stages.${stage.id}.config.repo`,
+        });
+      }
+    }
+    if (
+      required === "NOTIFICATIONS" ||
+      SCAN_STAGE_TYPES.includes(stage.type) ||
+      // The DEPLOYMENT stage is the platform's security release gate (B6):
+      // it runs server-side against persisted evidence and performs no
+      // external deployment, so it needs no CD connector. A provider, when
+      // specified, must still exist and match the CD category.
+      stage.type === "DEPLOYMENT"
+    ) {
+      // Platform-internal stages (status events / the platform's own scan
+      // workers / the release gate) may run without a dedicated connector.
+      // A provider, when specified, must still exist and match the
+      // expected category.
       if (stage.provider && availableProviders) {
         const p = providersById.get(stage.provider);
         if (!p) issues.push({ code: "provider_missing", message: `Provider "${stage.provider}" does not exist`, path: `stages.${stage.id}.provider` });
@@ -421,12 +455,18 @@ export const executionQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(100).optional(),
 });
 
-/** Reference to the external run executing a stage — real provider data only. */
+/**
+ * Reference to the external run executing a stage — real provider data only.
+ * Scan stages (B5) reference the platform's own security scan record instead
+ * of a CI run; either way the fields are populated from real execution data.
+ */
 export interface ExecutionExternalRefDTO {
-  provider: string;
-  repo: string;
+  provider?: string;
+  repo?: string;
   runId?: number;
   url?: string;
+  /** Security scan record id (SAST_SCAN / SCA_SCAN / SECRET_SCAN stages). */
+  scanId?: string;
 }
 
 export interface StageExecutionDetailDTO {

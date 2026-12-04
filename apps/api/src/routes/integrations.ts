@@ -6,11 +6,13 @@ import {
   integrationUpdateSchema,
   paginationSchema,
   toPagination,
+  WEBHOOK_EVENT_STATUSES,
 } from "@premortem/shared";
 import { ConnectorError } from "@premortem/connectors";
 import { ApiError, asyncHandler } from "../errors";
 import { requirePermission } from "../middleware/authorize";
 import { validate } from "../middleware/validation";
+import { Db } from "../repos";
 import { AuditService } from "../services/auditService";
 import {
   IntegrationActor,
@@ -67,9 +69,17 @@ const dispatchBody = z.object({
 
 const cancelBody = z.object({ repo: z.string().min(1).max(300) });
 
+const webhookEventQuery = z.object({
+  status: z.enum(WEBHOOK_EVENT_STATUSES).optional(),
+  integrationId: z.string().max(64).optional(),
+  page: z.coerce.number().int().min(1).optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+});
+
 export function createIntegrationsRouter(deps: {
   integrations: IntegrationService;
   audit: AuditService;
+  db: Db;
 }): Router {
   const router = Router();
 
@@ -144,6 +154,57 @@ export function createIntegrationsRouter(deps: {
         actorFrom(req),
       );
       res.status(201).json(created);
+    }),
+  );
+
+  // -------------------------------------------------------------------------
+  // Webhook event monitoring (A2.7): tenant-scoped visibility into received,
+  // failed, delayed and unprocessed events. Only non-sensitive fields — the
+  // payload is never persisted, so it can never leak here.
+  // -------------------------------------------------------------------------
+
+  router.get(
+    "/webhook-events/stats",
+    requirePermission(deps.audit, "integration:read"),
+    asyncHandler(async (req, res) => {
+      const counts = await deps.db.webhookEvents.countsByTenant(req.auth!.tenantId);
+      res.json({ counts });
+    }),
+  );
+
+  router.get(
+    "/webhook-events",
+    requirePermission(deps.audit, "integration:read"),
+    validate(webhookEventQuery, "query"),
+    asyncHandler(async (req, res) => {
+      const query = req.query as unknown as z.infer<typeof webhookEventQuery>;
+      const opts = toPagination({
+        page: query.page ?? 1,
+        pageSize: query.pageSize ?? 20,
+      });
+      const result = await deps.db.webhookEvents.listByTenant(req.auth!.tenantId, opts, {
+        status: query.status,
+        integrationId: query.integrationId,
+      });
+      res.json({
+        items: result.items.map((e) => ({
+          id: e.id,
+          integrationId: e.integrationId,
+          eventType: e.eventType,
+          deliveryId: e.deliveryId,
+          status: e.status,
+          summary: e.summary,
+          metadata: e.metadata,
+          enqueueAttempts: e.enqueueAttempts ?? 0,
+          enqueuedAt: e.enqueuedAt?.toISOString(),
+          error: e.error,
+          createdAt: e.createdAt.toISOString(),
+          processedAt: e.processedAt?.toISOString(),
+        })),
+        page: Math.floor(opts.skip / opts.limit) + 1,
+        pageSize: opts.limit,
+        total: result.total,
+      });
     }),
   );
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   ASSIGNABLE_ROLES,
   DEFAULT_CLASSIFICATION_POLICY,
+  GATE_VERDICT_RANK,
   PERMISSIONS,
   ROLES,
   ROLE_PERMISSIONS,
@@ -9,6 +10,10 @@ import {
   isAdminRole,
   permissionsForRoles,
   resolveIsProduction,
+  securityGateEvaluateSchema,
+  securityPolicyCreateSchema,
+  securityPolicyRuleSchema,
+  validatePipelineDefinition,
 } from "./index";
 
 describe("role/permission matrix", () => {
@@ -100,5 +105,106 @@ describe("environment helpers", () => {
     expect(resolveIsProduction("QA")).toBe(false);
     expect(resolveIsProduction("STAGING")).toBe(false);
     expect(resolveIsProduction("DEVELOPMENT", true)).toBe(false);
+  });
+});
+
+describe("security policy schemas (B6)", () => {
+  it("accepts every rule kind with valid parameters", () => {
+    expect(
+      securityPolicyRuleSchema.parse({
+        type: "MAX_FINDINGS",
+        severity: "CRITICAL",
+        limit: 0,
+      }),
+    ).toEqual({ type: "MAX_FINDINGS", severity: "CRITICAL", limit: 0 });
+    expect(securityPolicyRuleSchema.parse({ type: "BLOCK_SECRET" })).toEqual({
+      type: "BLOCK_SECRET",
+    });
+    expect(
+      securityPolicyRuleSchema.parse({ type: "REQUIRE_SCAN", scanner: "TRIVY" }),
+    ).toEqual({ type: "REQUIRE_SCAN", scanner: "TRIVY" });
+  });
+
+  it("rejects UNKNOWN threshold severities and malformed rule parameters", () => {
+    expect(() =>
+      securityPolicyRuleSchema.parse({
+        type: "MAX_FINDINGS",
+        severity: "UNKNOWN",
+        limit: 1,
+      }),
+    ).toThrow();
+    expect(() =>
+      securityPolicyRuleSchema.parse({ type: "REQUIRE_SCAN", scanner: "NUCLEI" }),
+    ).toThrow();
+    expect(() =>
+      securityPolicyRuleSchema.parse({ type: "MAX_FINDINGS", severity: "HIGH", limit: -1 }),
+    ).toThrow();
+    expect(() =>
+      securityPolicyRuleSchema.parse({ type: "NOT_A_RULE" }),
+    ).toThrow();
+  });
+
+  it("requires at least one rule and caps the count", () => {
+    expect(() => securityPolicyCreateSchema.parse({ name: "P", rules: [] })).toThrow();
+    expect(() =>
+      securityPolicyCreateSchema.parse({
+        name: "P",
+        rules: Array.from({ length: 21 }, () => ({ type: "BLOCK_SECRET" })),
+      }),
+    ).toThrow();
+    expect(
+      securityPolicyCreateSchema.parse({
+        name: "P",
+        rules: [{ type: "BLOCK_SECRET" }],
+      }).enabled,
+    ).toBeUndefined();
+  });
+
+  it("accepts only owner/name repositories in gate evaluations", () => {
+    expect(securityGateEvaluateSchema.parse({ repository: "hemas/payments" })).toEqual({
+      repository: "hemas/payments",
+    });
+    expect(() =>
+      securityGateEvaluateSchema.parse({ repository: "https://evil.example/x.git" }),
+    ).toThrow();
+    expect(() =>
+      securityGateEvaluateSchema.parse({ repository: "hemas/payments", commitSha: "zz" }),
+    ).toThrow();
+  });
+});
+
+describe("gate verdict ranking (B6)", () => {
+  it("orders BLOCK above INSUFFICIENT_EVIDENCE above PASS", () => {
+    expect(GATE_VERDICT_RANK.BLOCK).toBeGreaterThan(GATE_VERDICT_RANK.INSUFFICIENT_EVIDENCE);
+    expect(GATE_VERDICT_RANK.INSUFFICIENT_EVIDENCE).toBeGreaterThan(GATE_VERDICT_RANK.PASS);
+  });
+});
+
+describe("DEPLOYMENT release-gate validation (B6)", () => {
+  const gate = (config: Record<string, unknown>) => ({
+    id: "deploy",
+    name: "Release",
+    type: "DEPLOYMENT" as const,
+    config,
+  });
+
+  it("rejects a DEPLOYMENT stage without config.repo at publish/validate time", () => {
+    const issues = validatePipelineDefinition({
+      stages: [gate({})],
+      connections: [],
+    });
+    expect(issues.map((i) => i.code)).toContain("deployment_repo_missing");
+  });
+
+  it("accepts a DEPLOYMENT stage with a repository and no provider", () => {
+    const issues = validatePipelineDefinition(
+      {
+        stages: [gate({ repo: "hemas/payments" })],
+        connections: [],
+      },
+      [{ connectorId: "github-cd", category: "CD", enabled: true }],
+    );
+    expect(issues.map((i) => i.code)).not.toContain("deployment_repo_missing");
+    expect(issues).toHaveLength(0);
   });
 });
