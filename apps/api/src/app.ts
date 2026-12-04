@@ -1,0 +1,203 @@
+import express, { Express, NextFunction, Request, Response } from "express";
+import cookieParser from "cookie-parser";
+import cors from "cors";
+import helmet from "helmet";
+import swaggerUi from "swagger-ui-express";
+import { AppConfig } from "./config";
+import { ApiError, errorHandler } from "./errors";
+import { getLogger } from "./logger";
+import { apiLimiter } from "./middleware/rateLimits";
+import { createAuthenticate } from "./middleware/authenticate";
+import { requirePermission } from "./middleware/authorize";
+import { Db } from "./repos";
+import { TokenService } from "./security/tokens";
+import { EncryptedSecretStore } from "./security/secretStore";
+import { connectorRegistry, HttpClient } from "@premortem/connectors";
+import { AuditService } from "./services/auditService";
+import { AuthService } from "./services/authService";
+import { UserService } from "./services/userService";
+import { ProjectService } from "./services/projectService";
+import { EnvironmentService } from "./services/environmentService";
+import { ClassificationService } from "./services/classificationService";
+import { PlatformService } from "./services/platformService";
+import { IntegrationService } from "./services/integrationService";
+import { PipelineService } from "./services/pipelineService";
+import { ExecutionService } from "./services/executionService";
+import { EnqueueJob } from "./queue";
+import { createAuthRouter } from "./routes/auth";
+import { createUsersRouter } from "./routes/users";
+import { createProjectsRouter } from "./routes/projects";
+import { createEnvironmentsRouter } from "./routes/environments";
+import { createIntegrationsRouter } from "./routes/integrations";
+import { createPipelinesRouter } from "./routes/pipelines";
+import { createExecutionsRouter } from "./routes/executions";
+import { createWebhooksRouter } from "./routes/webhooks";
+import { createAuditRouter } from "./routes/audit";
+import { createSettingsRouter } from "./routes/settings";
+import { createMeRouter } from "./routes/me";
+import { createHealthRouter } from "./routes/health";
+import openapiDoc from "./swagger/openapi.json";
+
+export interface AppServices {
+  auth: AuthService;
+  users: UserService;
+  projects: ProjectService;
+  environments: EnvironmentService;
+  classifications: ClassificationService;
+  platform: PlatformService;
+  audit: AuditService;
+  integrations: IntegrationService;
+  pipelines: PipelineService;
+  executions: ExecutionService;
+}
+
+export interface AppDeps {
+  db: Db;
+  config: AppConfig;
+  /** Overridable health probes (tests inject fakes). */
+  health?: {
+    mongo: () => boolean;
+    redis: () => Promise<boolean>;
+  };
+  /** Overridable connector HTTP transport (tests inject fakes). */
+  httpFactory?: () => HttpClient;
+  /** Optional queue producer for async work (worker wiring; tests inject fakes). */
+  enqueue?: EnqueueJob;
+}
+
+export function createApp(deps: AppDeps): { app: Express; services: AppServices } {
+  const { db, config } = deps;
+  const tokens = new TokenService(config);
+  const audit = new AuditService(db);
+  const integrations = new IntegrationService(
+    db,
+    connectorRegistry,
+    new EncryptedSecretStore(db, config.SECRET_ENCRYPTION_KEY),
+    audit,
+    deps.httpFactory,
+  );
+  const services: AppServices = {
+    audit,
+    auth: new AuthService(db, tokens, config, audit),
+    users: new UserService(db, audit),
+    projects: new ProjectService(db, audit),
+    environments: new EnvironmentService(db, audit),
+    classifications: new ClassificationService(db, audit),
+    platform: new PlatformService(db),
+    integrations,
+    pipelines: new PipelineService(db, audit),
+    executions: new ExecutionService(db, integrations, audit, deps.enqueue),
+  };
+
+  const app = express();
+  app.set("trust proxy", 1);
+  app.use(helmet());
+  app.use(
+    cors({
+      origin: config.corsOrigins,
+      credentials: true,
+    }),
+  );
+
+  // Provider webhooks are signature-authenticated and need the RAW body, so
+  // they are mounted before the JSON body parser and the auth chain.
+  app.use(
+    "/api/v1/webhooks",
+    createWebhooksRouter({
+      db,
+      integrations: services.integrations,
+      enqueue: deps.enqueue,
+    }),
+  );
+
+  app.use(express.json({ limit: "1mb" }));
+  app.use(cookieParser());
+
+  // Minimal request log (method, path, status, duration).
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const start = Date.now();
+    res.on("finish", () => {
+      getLogger().info(
+        {
+          method: req.method,
+          path: req.path,
+          status: res.statusCode,
+          ms: Date.now() - start,
+        },
+        "request",
+      );
+    });
+    next();
+  });
+
+  // Health (no auth)
+  app.use("/health", createHealthRouter(deps.health));
+
+  // API docs (no auth)
+  app.use(
+    "/api-docs",
+    swaggerUi.serve,
+    swaggerUi.setup(openapiDoc as swaggerUi.JsonObject),
+  );
+  app.get("/api-docs/openapi.json", (_req, res) => res.json(openapiDoc));
+
+  // Auth routes (cookie + limiter protected)
+  app.use("/api/v1/auth", createAuthRouter({ db, config, tokens, auth: services.auth, audit }));
+
+  // Authenticated API
+  const authenticate = createAuthenticate(db, tokens);
+  app.use("/api/v1", authenticate, apiLimiter);
+
+  app.use(
+    "/api/v1/users",
+    createUsersRouter({ users: services.users, auth: services.auth, audit }),
+  );
+  app.use("/api/v1/projects", createProjectsRouter({ projects: services.projects, audit }));
+  app.use(
+    "/api/v1/environments",
+    createEnvironmentsRouter({ environments: services.environments, audit }),
+  );
+  app.use(
+    "/api/v1/integrations",
+    createIntegrationsRouter({ integrations: services.integrations, audit }),
+  );
+  app.use(
+    "/api/v1/pipelines",
+    createPipelinesRouter({ pipelines: services.pipelines, audit }),
+  );
+  app.use(
+    "/api/v1",
+    createExecutionsRouter({ executions: services.executions, audit }),
+  );
+  app.use("/api/v1/audit", createAuditRouter({ audit }));
+  app.use(
+    "/api/v1/settings",
+    createSettingsRouter({ classifications: services.classifications, audit }),
+  );
+  app.use(
+    "/api/v1",
+    createMeRouter({ db, tokens, audit }),
+  );
+
+  // Dashboard statistics — real persisted data only.
+  app.get(
+    "/api/v1/platform/dashboard",
+    requirePermission(audit, "project:read"),
+    async (req, res, next) => {
+      try {
+        const stats = await services.platform.stats(req.auth!.tenantId);
+        res.json(stats);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
+
+  // 404 for unknown routes
+  app.use((_req, _res, next) => {
+    next(ApiError.notFound("Route not found"));
+  });
+
+  app.use(errorHandler);
+  return { app, services };
+}

@@ -1,0 +1,54 @@
+import { z } from "zod";
+
+/**
+ * Worker environment configuration, validated at startup. The worker shares
+ * the API's MongoDB and the AES-256-GCM master key — credentials are decrypted
+ * with the SAME SECRET_ENCRYPTION_KEY the API used to encrypt them, so the
+ * two services must be configured identically.
+ */
+
+/** All-zero 64-hex development key — rejected in production (spec §6 rule 1). */
+const DEV_MASTER_KEY = "0".repeat(64);
+
+const envSchema = z.object({
+  NODE_ENV: z
+    .enum(["development", "test", "production"])
+    .default("development"),
+  WORKER_PORT: z.coerce.number().int().min(1).max(65535).default(4002),
+  REDIS_URL: z.string().default("redis://localhost:6379"),
+  MONGODB_URI: z
+    .string()
+    .default("mongodb://localhost:27017/premortem"),
+  /** AES-256-GCM master key: 64 hex characters (32 bytes). Must match the API. */
+  SECRET_ENCRYPTION_KEY: z
+    .string()
+    .regex(/^[0-9a-fA-F]{64}$/, "SECRET_ENCRYPTION_KEY must be 64 hex characters")
+    .default(DEV_MASTER_KEY),
+  LOG_LEVEL: z
+    .enum(["fatal", "error", "warn", "info", "debug", "trace"])
+    .default("info"),
+});
+
+export type WorkerConfig = z.infer<typeof envSchema> & {
+  isProduction: boolean;
+};
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): WorkerConfig {
+  const parsed = envSchema.safeParse(env);
+  if (!parsed.success) {
+    const details = parsed.error.issues
+      .map((i) => `${i.path.join(".")}: ${i.message}`)
+      .join("; ");
+    throw new Error(`Invalid environment configuration: ${details}`);
+  }
+  const isProduction = parsed.data.NODE_ENV === "production";
+  if (isProduction && parsed.data.SECRET_ENCRYPTION_KEY === DEV_MASTER_KEY) {
+    throw new Error(
+      "SECRET_ENCRYPTION_KEY must not be the all-zero development key in production",
+    );
+  }
+  return {
+    ...parsed.data,
+    isProduction,
+  };
+}

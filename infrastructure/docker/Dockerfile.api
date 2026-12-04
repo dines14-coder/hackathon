@@ -1,0 +1,23 @@
+# API service image. Build from the monorepo root:
+#   docker build -f infrastructure/docker/Dockerfile.api -t premortem-api .
+FROM node:20-alpine AS base
+WORKDIR /app
+
+# Install workspace dependencies (root + workspace manifests only, for caching)
+COPY package.json ./
+COPY apps/api/package.json apps/api/package.json
+COPY apps/worker/package.json apps/worker/package.json
+COPY apps/web/package.json apps/web/package.json
+COPY packages/shared/package.json packages/shared/package.json
+RUN npm install --no-audit --no-fund --omit=dev
+
+# Copy source
+COPY apps/api apps/api
+COPY packages/shared packages/shared
+COPY tsconfig.base.json ./
+
+EXPOSE 4000
+ENV NODE_ENV=production
+# Run as the unprivileged node user (least privilege).
+USER node
+CMD ["npx", "tsx", "apps/api/src/index.ts"]
