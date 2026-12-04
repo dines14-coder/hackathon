@@ -7,7 +7,8 @@ export type ConnectorErrorCode =
   | "CONFIG_INVALID"
   | "UPSTREAM_ERROR"
   | "WEBHOOK_INVALID"
-  | "CAPABILITY_UNSUPPORTED";
+  | "CAPABILITY_UNSUPPORTED"
+  | "SCAN_OUTPUT_INVALID";
 
 export class ConnectorError extends Error {
   constructor(

@@ -385,4 +385,69 @@ describe("Integration Hub API (Phase 2)", () => {
         .expect(200);
     });
   });
+
+  describe("webhook event monitoring (A2.7)", () => {
+    it("lists tenant events with pagination and filters, never payloads", async () => {
+      await db.webhookEvents.create({
+        tenantId,
+        integrationId: state.githubCiId,
+        eventType: "push",
+        deliveryId: "monitor-1",
+        status: "RECEIVED",
+        summary: "push to refs/heads/main",
+        metadata: { repo: "hemas/payments", branch: "main" },
+      });
+      await db.webhookEvents.create({
+        tenantId,
+        integrationId: state.githubCiId,
+        eventType: "push",
+        deliveryId: "monitor-2",
+        status: "FAILED",
+        summary: "push to refs/heads/main",
+        metadata: { repo: "hemas/payments", branch: "main" },
+        enqueueAttempts: 5,
+        error: "enqueue attempts exceeded 5 — event was never handed to the queue",
+      });
+
+      const list = await api
+        .get("/api/v1/integrations/webhook-events")
+        .set(auth())
+        .expect(200);
+      expect(list.body.total).toBe(2);
+      expect(list.body.pageSize).toBe(20);
+      const failed = (list.body.items as Record<string, unknown>[]).find(
+        (e) => e.deliveryId === "monitor-2",
+      );
+      expect(failed).toMatchObject({ status: "FAILED", enqueueAttempts: 5 });
+      expect(failed!.error).toContain("exceeded");
+      // Only event metadata — the webhook payload is never persisted, so it
+      // can never leak here.
+      expect(JSON.stringify(list.body)).not.toContain("payload");
+
+      const filtered = await api
+        .get("/api/v1/integrations/webhook-events?status=FAILED")
+        .set(auth())
+        .expect(200);
+      expect(filtered.body.total).toBe(1);
+      expect(filtered.body.items[0].deliveryId).toBe("monitor-2");
+
+      const byIntegration = await api
+        .get(`/api/v1/integrations/webhook-events?integrationId=${state.githubCiId}`)
+        .set(auth())
+        .expect(200);
+      expect(byIntegration.body.total).toBe(2);
+
+      // Monitoring requires an authenticated, permitted caller.
+      await request(app).get("/api/v1/integrations/webhook-events").expect(401);
+    });
+
+    it("returns per-status counts for the tenant", async () => {
+      const res = await api
+        .get("/api/v1/integrations/webhook-events/stats")
+        .set(auth())
+        .expect(200);
+      expect(res.body.counts).toMatchObject({ RECEIVED: 1, FAILED: 1 });
+      await request(app).get("/api/v1/integrations/webhook-events/stats").expect(401);
+    });
+  });
 });

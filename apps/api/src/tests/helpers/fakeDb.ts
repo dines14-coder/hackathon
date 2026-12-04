@@ -24,6 +24,13 @@ import {
   ProjectRecord,
   SecretRecord,
   ServiceSnapshotRecord,
+  SecurityEngagementRecord,
+  SecurityFindingRecord,
+  SecurityNotificationRecord,
+  SecurityPolicyRecord,
+  SecurityProductRecord,
+  SecurityScanArtifactRecord,
+  SecurityScanRecord,
   SessionRecord,
   TenantRecord,
   UserRecord,
@@ -71,6 +78,13 @@ export function createFakeDb(): Db {
   const incidents = new Map<string, IncidentRecord>();
   const dependencies = new Map<string, DependencyRecord>();
   const dependencyChecks = new Map<string, DependencyCheckRecord>();
+  const securityScans = new Map<string, SecurityScanRecord>();
+  const securityScanArtifacts = new Map<string, SecurityScanArtifactRecord>();
+  const securityFindings = new Map<string, SecurityFindingRecord>();
+  const securityPolicies = new Map<string, SecurityPolicyRecord>();
+  const securityNotifications = new Map<string, SecurityNotificationRecord>();
+  const securityProducts = new Map<string, SecurityProductRecord>();
+  const securityEngagements = new Map<string, SecurityEngagementRecord>();
 
   const list = <T>(
     items: T[],
@@ -101,6 +115,12 @@ export function createFakeDb(): Db {
         return rec;
       },
       countDocuments: async () => tenants.size,
+      list: async (opts) =>
+        list(
+          [...tenants.values()],
+          opts,
+          (a, b) => a.createdAt.getTime() - b.createdAt.getTime(),
+        ),
     },
 
     users: {
@@ -678,9 +698,15 @@ export function createFakeDb(): Db {
           commitSha: data.commitSha,
           branch: data.branch,
           environmentId: data.environmentId,
+          projectId: data.projectId,
           externalRef: data.externalRef,
           stageStatuses: data.stageStatuses,
           stageDetails: data.stageDetails,
+          definitionSnapshot: data.definitionSnapshot,
+          sourceEventId: data.sourceEventId,
+          cancelRequestedAt: data.cancelRequestedAt,
+          recoveryAttempts: data.recoveryAttempts ?? 0,
+          inputs: data.inputs,
           error: data.error,
           startedAt: data.startedAt,
           endedAt: data.endedAt,
@@ -693,8 +719,43 @@ export function createFakeDb(): Db {
       update: async (id, data) => {
         const rec = pipelineExecutions.get(id);
         if (rec) {
-          Object.assign(rec, data, { updatedAt: new Date() });
+          Object.assign(rec, data);
+          // Honor an explicit updatedAt (tests backdate records to simulate
+          // staleness); otherwise bump the timestamp like the Mongo mapper.
+          rec.updatedAt = data.updatedAt ?? new Date();
         }
+      },
+      claimStageDispatch: async (id, stageId, at) => {
+        const rec = pipelineExecutions.get(id);
+        if (!rec) return false;
+        const detail = rec.stageDetails.find(
+          (d) => d.stageId === stageId && d.status === "PENDING" && !d.dispatchedAt,
+        );
+        if (!detail) return false;
+        detail.dispatchedAt = at;
+        return true;
+      },
+      existsBySourceEvent: async (tenantId, sourceEventId, pipelineId) =>
+        [...pipelineExecutions.values()].some(
+          (e) =>
+            e.tenantId === tenantId &&
+            e.sourceEventId === sourceEventId &&
+            e.pipelineId === pipelineId,
+        ),
+      listStaleNonTerminal: async (olderThan, limit) =>
+        [...pipelineExecutions.values()]
+          .filter(
+            (e) =>
+              ["PENDING", "RUNNING", "CANCELLING"].includes(e.status) &&
+              e.updatedAt < olderThan,
+          )
+          .sort((a, b) => a.updatedAt.getTime() - b.updatedAt.getTime())
+          .slice(0, limit),
+      bumpRecovery: async (id) => {
+        const rec = pipelineExecutions.get(id);
+        if (!rec) return 0;
+        rec.recoveryAttempts = (rec.recoveryAttempts ?? 0) + 1;
+        return rec.recoveryAttempts;
       },
       listByPipeline: async (pipelineId, opts) =>
         list(
@@ -735,6 +796,9 @@ export function createFakeDb(): Db {
           metadata: data.metadata,
           createdAt: new Date(),
           processedAt: data.processedAt,
+          enqueuedAt: data.enqueuedAt,
+          enqueueAttempts: data.enqueueAttempts ?? 0,
+          error: data.error,
         };
         webhookEvents.set(rec.id, rec);
         if (data.deliveryId) webhookDeliveryKeys.add(dedupeKey);
@@ -754,6 +818,30 @@ export function createFakeDb(): Db {
           rec.processedAt = new Date();
         }
       },
+      markEnqueued: async (id, at, attempts) => {
+        const rec = webhookEvents.get(id);
+        if (rec) {
+          rec.enqueuedAt = at;
+          rec.enqueueAttempts = attempts;
+        }
+      },
+      recordError: async (id, error) => {
+        const rec = webhookEvents.get(id);
+        if (rec) {
+          rec.error = error;
+        }
+      },
+      listPendingEnqueue: async (olderThan, limit) =>
+        [...webhookEvents.values()]
+          .filter(
+            (e) =>
+              e.status === "RECEIVED" &&
+              (e.enqueueAttempts ?? 0) < 5 &&
+              ((!e.enqueuedAt && e.createdAt < olderThan) ||
+                (e.enqueuedAt !== undefined && e.enqueuedAt < olderThan)),
+          )
+          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+          .slice(0, limit),
       listByIntegration: async (integrationId, opts) =>
         list(
           [...webhookEvents.values()].filter((e) => e.integrationId === integrationId),
@@ -762,6 +850,674 @@ export function createFakeDb(): Db {
         ),
       countByIntegration: async (integrationId) =>
         [...webhookEvents.values()].filter((e) => e.integrationId === integrationId).length,
+      listByTenant: async (tenantId, opts, filters) =>
+        list(
+          [...webhookEvents.values()].filter(
+            (e) =>
+              e.tenantId === tenantId &&
+              (!filters.status || e.status === filters.status) &&
+              (!filters.integrationId || e.integrationId === filters.integrationId),
+          ),
+          opts,
+          (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+        ),
+      countsByTenant: async (tenantId) => {
+        const counts: Partial<Record<WebhookEventRecord["status"], number>> = {};
+        for (const e of webhookEvents.values()) {
+          if (e.tenantId !== tenantId) continue;
+          counts[e.status] = (counts[e.status] ?? 0) + 1;
+        }
+        return counts;
+      },
+    },
+
+    securityScans: {
+      findById: async (id) => securityScans.get(id) ?? null,
+      findByTenantAndId: async (tenantId, id) =>
+        securityScans.get(id)?.tenantId === tenantId ? (securityScans.get(id) ?? null) : null,
+      create: async (data) => {
+        const rec: SecurityScanRecord = {
+          id: nextId("scan"),
+          tenantId: data.tenantId,
+          scanner: data.scanner,
+          repository: data.repository,
+          branch: data.branch,
+          commitSha: data.commitSha,
+          projectId: data.projectId,
+          engagementId: data.engagementId,
+          trigger: data.trigger,
+          triggerRef: data.triggerRef,
+          status: data.status,
+          outcome: data.outcome,
+          findingsCount: data.findingsCount,
+          severityCounts: data.severityCounts,
+          truncated: data.truncated ?? false,
+          errorMessage: data.errorMessage,
+          requestedBy: data.requestedBy,
+          startedAt: data.startedAt,
+          finishedAt: data.finishedAt,
+          findingsIngestedAt: data.findingsIngestedAt,
+          recoveryAttempts: data.recoveryAttempts ?? 0,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        securityScans.set(rec.id, rec);
+        return rec;
+      },
+      update: async (id, data) => {
+        const rec = securityScans.get(id);
+        if (rec) {
+          Object.assign(rec, data);
+          rec.updatedAt = data.updatedAt ?? new Date();
+        }
+      },
+      list: async (tenantId, opts, filters) =>
+        list(
+          [...securityScans.values()].filter(
+            (s) =>
+              s.tenantId === tenantId &&
+              (!filters.projectId || s.projectId === filters.projectId) &&
+              (!filters.scanner || s.scanner === filters.scanner) &&
+              (!filters.status || s.status === filters.status) &&
+              (!filters.engagementId || s.engagementId === filters.engagementId) &&
+              (!filters.since || s.createdAt.getTime() >= filters.since.getTime()),
+          ),
+          opts,
+          (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+        ),
+      countByTenant: async (tenantId) =>
+        [...securityScans.values()].filter((s) => s.tenantId === tenantId).length,
+      countByEngagement: async (tenantId, engagementId) =>
+        [...securityScans.values()].filter(
+          (s) => s.tenantId === tenantId && s.engagementId === engagementId,
+        ).length,
+      listByRepository: async (tenantId, filters, limit) =>
+        [...securityScans.values()]
+          .filter(
+            (s) =>
+              s.tenantId === tenantId &&
+              s.repository === filters.repository &&
+              (!filters.branch || s.branch === filters.branch) &&
+              (!filters.commitSha || s.commitSha === filters.commitSha) &&
+              (!filters.scanner || s.scanner === filters.scanner),
+          )
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+          .slice(0, limit),
+      listStaleNonTerminal: async (olderThan, limit) =>
+        [...securityScans.values()]
+          .filter(
+            (s) =>
+              (s.status === "PENDING" || s.status === "RUNNING") &&
+              s.updatedAt.getTime() < olderThan.getTime(),
+          )
+          .sort((a, b) => a.updatedAt.getTime() - b.updatedAt.getTime())
+          .slice(0, limit),
+      bumpRecovery: async (id) => {
+        const rec = securityScans.get(id);
+        if (!rec) return 0;
+        rec.recoveryAttempts = (rec.recoveryAttempts ?? 0) + 1;
+        rec.updatedAt = new Date();
+        return rec.recoveryAttempts;
+      },
+      listCompletedUnIngested: async (limit) =>
+        [...securityScans.values()]
+          .filter(
+            (s) =>
+              s.status === "COMPLETED" &&
+              (s.findingsCount ?? 0) > 0 &&
+              s.findingsIngestedAt === undefined,
+          )
+          .sort((a, b) => (a.finishedAt ?? a.createdAt).getTime() - (b.finishedAt ?? b.createdAt).getTime())
+          .slice(0, limit),
+      countFailedSince: async (tenantId, since) =>
+        [...securityScans.values()].filter(
+          (s) =>
+            s.tenantId === tenantId &&
+            (s.status === "FAILED" || s.status === "TIMED_OUT") &&
+            s.updatedAt.getTime() >= since.getTime(),
+        ).length,
+    },
+
+    securityScanArtifacts: {
+      create: async (data) => {
+        const rec: SecurityScanArtifactRecord = {
+          id: nextId("scanartifact"),
+          tenantId: data.tenantId,
+          scanId: data.scanId,
+          findings: data.findings,
+          truncated: data.truncated,
+          createdAt: new Date(),
+        };
+        securityScanArtifacts.set(rec.id, rec);
+        return rec;
+      },
+      findByTenantAndScan: async (tenantId, scanId) =>
+        [...securityScanArtifacts.values()].find(
+          (a) => a.tenantId === tenantId && a.scanId === scanId,
+        ) ?? null,
+      deleteByScanIds: async (scanIds) => {
+        let n = 0;
+        for (const [id, a] of securityScanArtifacts) {
+          if (scanIds.includes(a.scanId)) {
+            securityScanArtifacts.delete(id);
+            n++;
+          }
+        }
+        return n;
+      },
+    },
+
+    securityFindings: {
+      findById: async (id) => securityFindings.get(id) ?? null,
+      findByTenantAndId: async (tenantId, id) =>
+        securityFindings.get(id)?.tenantId === tenantId
+          ? (securityFindings.get(id) ?? null)
+          : null,
+      upsertMany: async (items) => {
+        let created = 0;
+        let updated = 0;
+        let reopened = 0;
+        const now = new Date();
+        const createdRecords: SecurityFindingRecord[] = [];
+        for (const item of items) {
+          const existing = [...securityFindings.values()].find(
+            (f) => f.tenantId === item.tenantId && f.dedupKey === item.dedupKey,
+          );
+          if (existing) {
+            const shouldReopen =
+              existing.status === "FIXED" ||
+              ((existing.status === "WONT_FIX" || existing.status === "FALSE_POSITIVE") &&
+                existing.acceptedRiskExpiresAt !== undefined &&
+                existing.acceptedRiskExpiresAt.getTime() <= now.getTime());
+            if (shouldReopen) {
+              const from = existing.status;
+              existing.status = "OPEN";
+              delete existing.acceptedRiskExpiresAt;
+              existing.history.push({
+                action: "REOPENED",
+                from,
+                to: "OPEN",
+                actorEmail: "system@premortem.local",
+                at: new Date(),
+              });
+              reopened++;
+            }
+            existing.lastSeenAt = now;
+            existing.scanId = item.scanId;
+            existing.severity = item.severity;
+            existing.commitSha = item.commitSha;
+            existing.updatedAt = now;
+            updated++;
+          } else {
+            const rec: SecurityFindingRecord = {
+              id: nextId("finding"),
+              tenantId: item.tenantId,
+              scanId: item.scanId,
+              dedupKey: item.dedupKey,
+              scanner: item.scanner,
+              ruleId: item.ruleId,
+              severity: item.severity,
+              filePath: item.filePath,
+              line: item.line,
+              message: item.message,
+              evidence: item.evidence,
+              reference: item.reference,
+              repository: item.repository,
+              branch: item.branch,
+              commitSha: item.commitSha,
+              projectId: item.projectId,
+              engagementId: item.engagementId,
+              status: "OPEN",
+              history: [],
+              firstSeenAt: now,
+              lastSeenAt: now,
+              createdAt: now,
+              updatedAt: now,
+            };
+            securityFindings.set(rec.id, rec);
+            createdRecords.push(rec);
+            created++;
+          }
+        }
+        return { created, updated, reopened, createdRecords };
+      },
+      updateStatus: async (id, status, acceptedRiskExpiresAt, historyEntry) => {
+        const rec = securityFindings.get(id);
+        if (rec) {
+          rec.status = status;
+          if (acceptedRiskExpiresAt === null) {
+            delete rec.acceptedRiskExpiresAt;
+          } else if (acceptedRiskExpiresAt instanceof Date) {
+            rec.acceptedRiskExpiresAt = acceptedRiskExpiresAt;
+          }
+          if (historyEntry) rec.history.push({ ...historyEntry });
+          rec.updatedAt = new Date();
+        }
+      },
+      updateAssignment: async (id, assignedTo, historyEntry) => {
+        const rec = securityFindings.get(id);
+        if (rec) {
+          if (assignedTo === null) delete rec.assignedTo;
+          else rec.assignedTo = assignedTo;
+          rec.history.push({ ...historyEntry });
+          rec.updatedAt = new Date();
+        }
+      },
+      updateRemediation: async (id, note, historyEntry) => {
+        const rec = securityFindings.get(id);
+        if (rec) {
+          rec.remediationNote = note;
+          rec.history.push({ ...historyEntry });
+          rec.updatedAt = new Date();
+        }
+      },
+      updateRiskAcceptance: async (
+        id,
+        riskAcceptance,
+        status,
+        acceptedRiskExpiresAt,
+        historyEntry,
+      ) => {
+        const rec = securityFindings.get(id);
+        if (rec) {
+          rec.status = status;
+          rec.riskAcceptance = { ...riskAcceptance };
+          if (acceptedRiskExpiresAt === null) delete rec.acceptedRiskExpiresAt;
+          else rec.acceptedRiskExpiresAt = acceptedRiskExpiresAt;
+          if (historyEntry) rec.history.push({ ...historyEntry });
+          rec.updatedAt = new Date();
+        }
+      },
+      list: async (tenantId, opts, filters) => {
+        let items = [...securityFindings.values()].filter(
+          (f) => f.tenantId === tenantId,
+        );
+        if (filters.status) items = items.filter((f) => f.status === filters.status);
+        if (filters.severity) items = items.filter((f) => f.severity === filters.severity);
+        if (filters.scanner) items = items.filter((f) => f.scanner === filters.scanner);
+        if (filters.scanId) items = items.filter((f) => f.scanId === filters.scanId);
+        if (filters.projectId) items = items.filter((f) => f.projectId === filters.projectId);
+        if (filters.engagementId)
+          items = items.filter((f) => f.engagementId === filters.engagementId);
+        if (filters.assignedTo) items = items.filter((f) => f.assignedTo === filters.assignedTo);
+        if (filters.q) {
+          const q = filters.q.toLowerCase();
+          items = items.filter(
+            (f) =>
+              f.ruleId.toLowerCase().includes(q) ||
+              (f.filePath ?? "").toLowerCase().includes(q) ||
+              (f.message ?? "").toLowerCase().includes(q),
+          );
+        }
+        return list(items, opts, (a, b) => b.lastSeenAt.getTime() - a.lastSeenAt.getTime());
+      },
+      countsByTenant: async (tenantId) => {
+        const bySeverity: Partial<Record<SecurityFindingRecord["severity"], number>> = {};
+        const byStatus: Partial<Record<SecurityFindingRecord["status"], number>> = {};
+        for (const f of securityFindings.values()) {
+          if (f.tenantId !== tenantId) continue;
+          bySeverity[f.severity] = (bySeverity[f.severity] ?? 0) + 1;
+          byStatus[f.status] = (byStatus[f.status] ?? 0) + 1;
+        }
+        return { bySeverity, byStatus };
+      },
+      countByTenant: async (tenantId) =>
+        [...securityFindings.values()].filter((f) => f.tenantId === tenantId).length,
+      countOpenByScanner: async (tenantId) => {
+        const out: Partial<Record<SecurityFindingRecord["scanner"], number>> = {};
+        for (const f of securityFindings.values()) {
+          if (f.tenantId !== tenantId) continue;
+          if (f.status !== "OPEN" && f.status !== "CONFIRMED") continue;
+          out[f.scanner] = (out[f.scanner] ?? 0) + 1;
+        }
+        return out;
+      },
+      countOpenByRepositoryAll: async (tenantId, limit) => {
+        const counts: Record<string, number> = {};
+        for (const f of securityFindings.values()) {
+          if (f.tenantId !== tenantId) continue;
+          if (f.status !== "OPEN" && f.status !== "CONFIRMED") continue;
+          counts[f.repository] = (counts[f.repository] ?? 0) + 1;
+        }
+        return Object.fromEntries(
+          Object.entries(counts)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, limit),
+        );
+      },
+      countOpenBySeverity: async (tenantId) => {
+        const out: Partial<Record<SecurityFindingRecord["severity"], number>> = {};
+        for (const f of securityFindings.values()) {
+          if (f.tenantId !== tenantId) continue;
+          if (f.status !== "OPEN" && f.status !== "CONFIRMED") continue;
+          out[f.severity] = (out[f.severity] ?? 0) + 1;
+        }
+        return out;
+      },
+      countResolvedSince: async (tenantId, since) =>
+        [...securityFindings.values()].filter(
+          (f) =>
+            f.tenantId === tenantId &&
+            f.status === "FIXED" &&
+            f.updatedAt.getTime() >= since.getTime(),
+        ).length,
+      countOpenByEngagement: async (tenantId, engagementId) =>
+        [...securityFindings.values()].filter(
+          (f) =>
+            f.tenantId === tenantId &&
+            f.engagementId === engagementId &&
+            (f.status === "OPEN" || f.status === "CONFIRMED"),
+        ).length,
+      countOpenByProduct: async (tenantId, repositories) =>
+        [...securityFindings.values()].filter(
+          (f) =>
+            f.tenantId === tenantId &&
+            repositories.includes(f.repository) &&
+            (f.status === "OPEN" || f.status === "CONFIRMED"),
+        ).length,
+      deleteOlderThan: async (tenantId, olderThan) => {
+        let n = 0;
+        for (const [id, f] of securityFindings) {
+          if (f.tenantId === tenantId && f.lastSeenAt.getTime() < olderThan.getTime()) {
+            securityFindings.delete(id);
+            n++;
+          }
+        }
+        return n;
+      },
+      countOpenByRepository: async (tenantId, filters) =>
+        [...securityFindings.values()].filter(
+          (f) =>
+            f.tenantId === tenantId &&
+            f.repository === filters.repository &&
+            (f.status === "OPEN" || f.status === "CONFIRMED") &&
+            (!filters.scanner || f.scanner === filters.scanner) &&
+            (!filters.severities || filters.severities.includes(f.severity)),
+        ).length,
+      listOverdueOpen: async (tenantId, openedBefore, limit) =>
+        [...securityFindings.values()]
+          .filter(
+            (f) =>
+              f.tenantId === tenantId &&
+              (f.status === "OPEN" || f.status === "CONFIRMED") &&
+              f.firstSeenAt.getTime() < openedBefore.getTime(),
+          )
+          .sort((a, b) => a.firstSeenAt.getTime() - b.firstSeenAt.getTime())
+          .slice(0, limit),
+      listExpiredAcceptedRisks: async (tenantId, now, limit) =>
+        [...securityFindings.values()]
+          .filter(
+            (f) =>
+              f.tenantId === tenantId &&
+              (f.status === "WONT_FIX" || f.status === "FALSE_POSITIVE") &&
+              f.acceptedRiskExpiresAt !== undefined &&
+              f.acceptedRiskExpiresAt.getTime() <= now.getTime(),
+          )
+          .sort(
+            (a, b) =>
+              (a.acceptedRiskExpiresAt?.getTime() ?? 0) -
+              (b.acceptedRiskExpiresAt?.getTime() ?? 0),
+          )
+          .slice(0, limit),
+    },
+
+    securityPolicies: {
+      findById: async (id) => securityPolicies.get(id) ?? null,
+      findByTenantAndId: async (tenantId, id) =>
+        securityPolicies.get(id)?.tenantId === tenantId
+          ? (securityPolicies.get(id) ?? null)
+          : null,
+      create: async (data) => {
+        const rec: SecurityPolicyRecord = {
+          id: nextId("policy"),
+          tenantId: data.tenantId,
+          name: data.name,
+          description: data.description,
+          projectId: data.projectId,
+          rules: data.rules.map((r) => ({ ...r })),
+          enabled: data.enabled ?? true,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        securityPolicies.set(rec.id, rec);
+        return rec;
+      },
+      update: async (id, data) => {
+        const rec = securityPolicies.get(id);
+        if (rec) {
+          Object.assign(rec, data);
+          rec.updatedAt = new Date();
+        }
+      },
+      delete: async (id) => {
+        securityPolicies.delete(id);
+      },
+      listByTenant: async (tenantId, opts, filters) =>
+        list(
+          [...securityPolicies.values()].filter(
+            (p) =>
+              p.tenantId === tenantId &&
+              (!filters.projectId || p.projectId === filters.projectId) &&
+              (filters.enabled === undefined || p.enabled === filters.enabled),
+          ),
+          opts,
+          (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+        ),
+      countByTenant: async (tenantId) =>
+        [...securityPolicies.values()].filter((p) => p.tenantId === tenantId).length,
+    },
+
+    securityNotifications: {
+      findById: async (id) => securityNotifications.get(id) ?? null,
+      findByTenantAndId: async (tenantId, id) =>
+        securityNotifications.get(id)?.tenantId === tenantId
+          ? (securityNotifications.get(id) ?? null)
+          : null,
+      create: async (data) => {
+        const existing = [...securityNotifications.values()].find(
+          (n) => n.tenantId === data.tenantId && n.dedupKey === data.dedupKey,
+        );
+        if (existing) {
+          return { record: existing, created: false };
+        }
+        const rec: SecurityNotificationRecord = {
+          id: nextId("notification"),
+          tenantId: data.tenantId,
+          eventType: data.eventType,
+          dedupKey: data.dedupKey,
+          subject: data.subject,
+          body: data.body,
+          recipientEmail: data.recipientEmail,
+          status: "PENDING",
+          attempts: 0,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        securityNotifications.set(rec.id, rec);
+        return { record: rec, created: true };
+      },
+      recordAttempt: async (id, error) => {
+        const rec = securityNotifications.get(id);
+        if (!rec || rec.status !== "PENDING") return null;
+        rec.attempts += 1;
+        if (error) rec.lastError = error.slice(0, 2_000);
+        rec.updatedAt = new Date();
+        return rec;
+      },
+      recordError: async (id, error) => {
+        const rec = securityNotifications.get(id);
+        if (!rec || rec.status !== "PENDING") return null;
+        rec.lastError = error.slice(0, 2_000);
+        rec.updatedAt = new Date();
+        return rec;
+      },
+      markSent: async (id) => {
+        const rec = securityNotifications.get(id);
+        if (!rec || rec.status !== "PENDING") return false;
+        rec.status = "SENT";
+        rec.sentAt = new Date();
+        rec.updatedAt = new Date();
+        return true;
+      },
+      markFailed: async (id, error) => {
+        const rec = securityNotifications.get(id);
+        if (!rec || rec.status !== "PENDING") return false;
+        rec.status = "FAILED";
+        rec.lastError = error.slice(0, 2_000);
+        rec.updatedAt = new Date();
+        return true;
+      },
+      listByTenant: async (tenantId, opts, filters) =>
+        list(
+          [...securityNotifications.values()].filter(
+            (n) =>
+              n.tenantId === tenantId &&
+              (!filters.status || n.status === filters.status) &&
+              (!filters.eventType || n.eventType === filters.eventType),
+          ),
+          opts,
+          (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+        ),
+      countByTenant: async (tenantId) =>
+        [...securityNotifications.values()].filter((n) => n.tenantId === tenantId).length,
+      listPendingDelivery: async (olderThan, limit) =>
+        [...securityNotifications.values()]
+          .filter(
+            (n) => n.status === "PENDING" && n.updatedAt.getTime() < olderThan.getTime(),
+          )
+          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+          .slice(0, limit),
+      deleteOlderThan: async (tenantId, olderThan) => {
+        let n = 0;
+        for (const [id, rec] of securityNotifications) {
+          if (
+            rec.tenantId === tenantId &&
+            (rec.status === "SENT" || rec.status === "FAILED") &&
+            rec.updatedAt.getTime() < olderThan.getTime()
+          ) {
+            securityNotifications.delete(id);
+            n++;
+          }
+        }
+        return n;
+      },
+    },
+
+    securityProducts: {
+      findById: async (id) => securityProducts.get(id) ?? null,
+      findByTenantAndId: async (tenantId, id) =>
+        securityProducts.get(id)?.tenantId === tenantId
+          ? (securityProducts.get(id) ?? null)
+          : null,
+      create: async (data) => {
+        const rec: SecurityProductRecord = {
+          id: nextId("product"),
+          tenantId: data.tenantId,
+          name: data.name,
+          description: data.description,
+          businessCriticality: data.businessCriticality,
+          keyContact: data.keyContact,
+          productType: data.productType,
+          repository: data.repository,
+          projectId: data.projectId,
+          tags: [...data.tags],
+          status: data.status,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        securityProducts.set(rec.id, rec);
+        return rec;
+      },
+      update: async (id, data) => {
+        const rec = securityProducts.get(id);
+        if (rec) {
+          Object.assign(rec, data);
+          rec.updatedAt = new Date();
+        }
+      },
+      remove: async (id) => {
+        securityProducts.delete(id);
+      },
+      list: async (tenantId, opts, filters) =>
+        list(
+          [...securityProducts.values()].filter(
+            (p) =>
+              p.tenantId === tenantId &&
+              (!filters.status || p.status === filters.status) &&
+              (!filters.q ||
+                p.name.toLowerCase().includes(filters.q.toLowerCase()) ||
+                (p.description ?? "").toLowerCase().includes(filters.q.toLowerCase()) ||
+                (p.repository ?? "").toLowerCase().includes(filters.q.toLowerCase()) ||
+                (p.productType ?? "").toLowerCase().includes(filters.q.toLowerCase()) ||
+                p.tags.some((t) => t.toLowerCase().includes(filters.q!.toLowerCase()))),
+          ),
+          opts,
+          (a, b) => a.name.localeCompare(b.name),
+        ),
+      countByTenant: async (tenantId, status) =>
+        [...securityProducts.values()].filter(
+          (p) => p.tenantId === tenantId && (!status || p.status === status),
+        ).length,
+    },
+
+    securityEngagements: {
+      findById: async (id) => securityEngagements.get(id) ?? null,
+      findByTenantAndId: async (tenantId, id) =>
+        securityEngagements.get(id)?.tenantId === tenantId
+          ? (securityEngagements.get(id) ?? null)
+          : null,
+      create: async (data) => {
+        const rec: SecurityEngagementRecord = {
+          id: nextId("engagement"),
+          tenantId: data.tenantId,
+          productId: data.productId,
+          name: data.name,
+          description: data.description,
+          leadUserId: data.leadUserId,
+          startDate: data.startDate,
+          endDate: data.endDate,
+          repository: data.repository,
+          branch: data.branch,
+          status: data.status,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        securityEngagements.set(rec.id, rec);
+        return rec;
+      },
+      update: async (id, data) => {
+        const rec = securityEngagements.get(id);
+        if (rec) {
+          Object.assign(rec, data);
+          rec.updatedAt = new Date();
+        }
+      },
+      remove: async (id) => {
+        securityEngagements.delete(id);
+      },
+      list: async (tenantId, opts, filters) =>
+        list(
+          [...securityEngagements.values()].filter(
+            (e) =>
+              e.tenantId === tenantId &&
+              (!filters.productId || e.productId === filters.productId) &&
+              (!filters.status || e.status === filters.status),
+          ),
+          opts,
+          (a, b) =>
+            (b.startDate?.getTime() ?? b.createdAt.getTime()) -
+            (a.startDate?.getTime() ?? a.createdAt.getTime()),
+        ),
+      countByTenant: async (tenantId) =>
+        [...securityEngagements.values()].filter((e) => e.tenantId === tenantId).length,
+      countByProduct: async (tenantId, productId) =>
+        [...securityEngagements.values()].filter(
+          (e) => e.tenantId === tenantId && e.productId === productId,
+        ).length,
+      countActiveByTenant: async (tenantId) =>
+        [...securityEngagements.values()].filter(
+          (e) => e.tenantId === tenantId && e.status === "ACTIVE",
+        ).length,
     },
 
     monitoringEvents: {

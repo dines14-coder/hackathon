@@ -6,6 +6,7 @@ import { connectToMongo } from "./db/mongo";
 import { createMongoDb } from "./db/repos";
 import { getRedis } from "./db/redis";
 import { createLogger, getLogger } from "./logger";
+import { enqueueJob } from "./queueProducer";
 import { bootstrap } from "./services/bootstrap";
 import { initPlatformSocket } from "./socket/platform";
 import { TokenService } from "./security/tokens";
@@ -47,7 +48,10 @@ async function main(): Promise<void> {
   const db = createMongoDb();
   await bootstrap(db, config);
 
-  const { app } = createApp({ db, config });
+  // Redis-backed job producer (webhooks, CI sync, security scans). The
+  // broker is optional at boot; when it is down, enqueues reject loudly
+  // rather than silently dropping work.
+  const { app } = createApp({ db, config, enqueue: enqueueJob });
   const server = http.createServer(app);
   const tokens = new TokenService(config);
 

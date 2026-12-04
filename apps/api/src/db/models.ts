@@ -441,7 +441,16 @@ export const PipelineExecutionModel = mongoose.model(
       pipelineVersion: { type: Number, required: true },
       status: {
         type: String,
-        enum: ["PENDING", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "UNKNOWN"],
+        enum: [
+          "PENDING",
+          "RUNNING",
+          "CANCELLING",
+          "SUCCEEDED",
+          "FAILED",
+          "CANCELLED",
+          "UNKNOWN",
+          "SKIPPED",
+        ],
         default: "PENDING",
         index: true,
       },
@@ -453,15 +462,27 @@ export const PipelineExecutionModel = mongoose.model(
       commitSha: { type: String },
       branch: { type: String },
       environmentId: { type: String },
+      projectId: { type: Schema.Types.ObjectId, index: true },
       externalRef: { type: Schema.Types.Mixed },
       stageStatuses: { type: Schema.Types.Mixed, default: {} },
       stageDetails: { type: [Schema.Types.Mixed], default: [] },
+      definitionSnapshot: { type: Schema.Types.Mixed },
+      sourceEventId: { type: String },
+      cancelRequestedAt: { type: Date },
+      recoveryAttempts: { type: Number, default: 0 },
+      inputs: { type: Schema.Types.Mixed },
       error: { type: String },
       startedAt: { type: Date },
       endedAt: { type: Date },
     },
     { timestamps: true },
   ),
+);
+// One execution per pipeline per source webhook event (A2.5): even a crash
+// between trigger and PROCESSED cannot launch duplicate executions.
+PipelineExecutionModel.schema.index(
+  { tenantId: 1, pipelineId: 1, sourceEventId: 1 },
+  { unique: true, sparse: true },
 );
 
 export const WebhookEventModel = mongoose.model(
@@ -480,6 +501,9 @@ export const WebhookEventModel = mongoose.model(
       summary: { type: String },
       metadata: { type: Schema.Types.Mixed },
       processedAt: { type: Date },
+      enqueuedAt: { type: Date },
+      enqueueAttempts: { type: Number, default: 0 },
+      error: { type: String },
     },
     { timestamps: { createdAt: true, updatedAt: false } },
   ),
@@ -790,3 +814,301 @@ export const DependencyCheckModel = mongoose.model(
   ),
 );
 DependencyCheckModel.schema.index({ dependencyId: 1, checkedAt: -1 });
+
+/** Security Command Center scan run (Phase 3) — counts and outcome only. */
+export const SecurityScanModel = mongoose.model(
+  "SecurityScan",
+  new Schema(
+    {
+      tenantId: { type: Schema.Types.ObjectId, required: true, index: true },
+      scanner: {
+        type: String,
+        enum: ["SEMGREP_SAST", "TRIVY", "GITLEAKS"],
+        required: true,
+      },
+      repository: { type: String, required: true, trim: true },
+      branch: { type: String },
+      commitSha: { type: String },
+      projectId: { type: Schema.Types.ObjectId, index: true },
+      /** Security engagement (test group) this scan belongs to (Part B). */
+      engagementId: { type: Schema.Types.ObjectId, index: true },
+      trigger: {
+        type: String,
+        enum: ["MANUAL", "SCHEDULE", "PIPELINE_STAGE", "COMMIT", "PULL_REQUEST"],
+        required: true,
+      },
+      triggerRef: { type: String },
+      status: {
+        type: String,
+        enum: [
+          "PENDING",
+          "RUNNING",
+          "COMPLETED",
+          "FAILED",
+          "TIMED_OUT",
+          "INCOMPLETE",
+          "CANCELLED",
+        ],
+        default: "PENDING",
+        index: true,
+      },
+      outcome: {
+        type: String,
+        enum: ["COMPLETED", "FAILED", "TIMED_OUT", "INCOMPLETE"],
+      },
+      findingsCount: { type: Number },
+      severityCounts: { type: Schema.Types.Mixed },
+      truncated: { type: Boolean },
+      errorMessage: { type: String },
+      requestedBy: { type: String },
+      startedAt: { type: Date },
+      finishedAt: { type: Date },
+      findingsIngestedAt: { type: Date },
+      /** Bounded counter for the scan recovery sweep (gap 6). */
+      recoveryAttempts: { type: Number, default: 0 },
+    },
+    { timestamps: true },
+  ),
+);
+SecurityScanModel.schema.index({ tenantId: 1, createdAt: -1 });
+SecurityScanModel.schema.index({ tenantId: 1, engagementId: 1 });
+
+/**
+ * Durable scan findings artifact (gap 3): the normalized, redacted findings
+ * of one scan, persisted BEFORE the scan is marked COMPLETED and BEFORE the
+ * ingestion job is enqueued. Ingestion jobs carry only (scanId, tenantId)
+ * and read this artifact — a lost ingestion job can always be re-enqueued
+ * by the recovery sweep without losing scanner output.
+ */
+export const SecurityScanArtifactModel = mongoose.model(
+  "SecurityScanArtifact",
+  new Schema(
+    {
+      tenantId: { type: Schema.Types.ObjectId, required: true, index: true },
+      scanId: { type: Schema.Types.ObjectId, required: true, unique: true },
+      /** Parser-capped, evidence-redacted findings (SCAN_LIMITS.MAX_FINDINGS). */
+      findings: { type: [Schema.Types.Mixed], default: [] },
+      truncated: { type: Boolean, default: false },
+    },
+    { timestamps: { createdAt: true, updatedAt: false } },
+  ),
+);
+
+/**
+ * Normalized scanner finding (B3). Deduplication is enforced by the
+ * (tenantId, dedupKey) unique index — repeated findings from later scans
+ * bump lastSeenAt instead of cloning. Evidence is redacted upstream.
+ */
+export const SecurityFindingModel = mongoose.model(
+  "SecurityFinding",
+  new Schema(
+    {
+      tenantId: { type: Schema.Types.ObjectId, required: true, index: true },
+      scanId: { type: Schema.Types.ObjectId, required: true, index: true },
+      scanner: {
+        type: String,
+        enum: ["SEMGREP_SAST", "TRIVY", "GITLEAKS"],
+        required: true,
+      },
+      ruleId: { type: String, required: true },
+      severity: {
+        type: String,
+        enum: ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNKNOWN"],
+        required: true,
+      },
+      filePath: { type: String },
+      line: { type: Number },
+      message: { type: String },
+      evidence: { type: String },
+      reference: { type: String },
+      repository: { type: String, required: true, trim: true },
+      branch: { type: String },
+      commitSha: { type: String },
+      projectId: { type: Schema.Types.ObjectId },
+      /** Engagement (test group) of the producing scan (Part B). */
+      engagementId: { type: Schema.Types.ObjectId, index: true },
+      status: {
+        type: String,
+        enum: ["OPEN", "CONFIRMED", "FIXED", "WONT_FIX", "FALSE_POSITIVE"],
+        default: "OPEN",
+      },
+      acceptedRiskExpiresAt: { type: Date },
+      /** Finding assignment (Part B) — user id. */
+      assignedTo: { type: Schema.Types.ObjectId, index: true },
+      /** Most recent remediation note (Part B). */
+      remediationNote: { type: String },
+      /**
+       * Risk acceptance workflow (Part B): only APPROVED acceptances carry
+       * an active acceptedRiskExpiresAt on the finding.
+       */
+      riskAcceptance: {
+        status: {
+          type: String,
+          enum: ["PENDING_APPROVAL", "APPROVED", "DENIED"],
+        },
+        requestedStatus: { type: String, enum: ["WONT_FIX", "FALSE_POSITIVE"] },
+        reason: { type: String },
+        requestedById: { type: Schema.Types.ObjectId },
+        requestedAt: { type: Date },
+        approvedById: { type: Schema.Types.ObjectId },
+        approvedAt: { type: Date },
+        decisionNote: { type: String },
+        expiresAt: { type: Date },
+      },
+      /**
+       * Status-transition history (Part B): reopened/resolved trail. Capped
+       * server-side (MAX_FINDING_HISTORY) so records stay bounded.
+       * `_id: false` keeps entries as plain nested paths (not subdocuments)
+       * so bulkWrite $push operations accept plain objects.
+       */
+      history: {
+        type: [
+          new Schema(
+            {
+              action: { type: String, required: true },
+              from: { type: String },
+              to: { type: String },
+              actorId: { type: Schema.Types.ObjectId },
+              actorEmail: { type: String },
+              note: { type: String },
+              at: { type: Date, required: true },
+            },
+            { _id: false },
+          ),
+        ],
+        default: [],
+      },
+      dedupKey: { type: String, required: true },
+      firstSeenAt: { type: Date, default: () => new Date() },
+      lastSeenAt: { type: Date, default: () => new Date() },
+    },
+    { timestamps: true },
+  ),
+);
+SecurityFindingModel.schema.index({ tenantId: 1, dedupKey: 1 }, { unique: true });
+SecurityFindingModel.schema.index({ tenantId: 1, severity: 1 });
+SecurityFindingModel.schema.index({ tenantId: 1, status: 1 });
+
+/**
+ * Configurable security policy (B6). Rules are zod-validated upstream and
+ * stored verbatim; release-gate evaluation always runs server-side.
+ */
+export const SecurityPolicyModel = mongoose.model(
+  "SecurityPolicy",
+  new Schema(
+    {
+      tenantId: { type: Schema.Types.ObjectId, required: true, index: true },
+      name: { type: String, required: true, trim: true },
+      description: { type: String },
+      projectId: { type: Schema.Types.ObjectId, index: true },
+      rules: { type: [Schema.Types.Mixed], required: true },
+      enabled: { type: Boolean, default: true },
+    },
+    { timestamps: true },
+  ),
+);
+SecurityPolicyModel.schema.index({ tenantId: 1, projectId: 1 });
+
+/**
+ * Security notification outbox (B7). PENDING = recorded but not delivered;
+ * SENT only after the real provider accepts the email. The (tenantId,
+ * dedupKey) unique index enforces outbox idempotency.
+ */
+export const SecurityNotificationModel = mongoose.model(
+  "SecurityNotification",
+  new Schema(
+    {
+      tenantId: { type: Schema.Types.ObjectId, required: true, index: true },
+      eventType: {
+        type: String,
+        enum: [
+          "CRITICAL_FINDING",
+          "SECRET_DETECTED",
+          "SCAN_FAILED",
+          "GATE_BLOCKED",
+          "REMEDIATION_OVERDUE",
+          "ACCEPTED_RISK_EXPIRY",
+          "RISK_ACCEPTANCE_PENDING",
+        ],
+        required: true,
+      },
+      dedupKey: { type: String, required: true },
+      subject: { type: String, required: true },
+      body: { type: String, required: true },
+      recipientEmail: { type: String, required: true },
+      status: {
+        type: String,
+        enum: ["PENDING", "SENT", "FAILED"],
+        default: "PENDING",
+        index: true,
+      },
+      attempts: { type: Number, default: 0 },
+      sentAt: { type: Date },
+      lastError: { type: String },
+    },
+    { timestamps: true },
+  ),
+);
+SecurityNotificationModel.schema.index({ tenantId: 1, dedupKey: 1 }, { unique: true });
+
+/**
+ * Security product (application) — Part B workspace grouping unit
+ * (DefectDojo-style). Engagements, scans and findings roll up under it.
+ */
+export const SecurityProductModel = mongoose.model(
+  "SecurityProduct",
+  new Schema(
+    {
+      tenantId: { type: Schema.Types.ObjectId, required: true, index: true },
+      name: { type: String, required: true, trim: true },
+      description: { type: String },
+      businessCriticality: {
+        type: String,
+        enum: ["LOW", "MEDIUM", "HIGH", "CRITICAL"],
+        default: "MEDIUM",
+      },
+      keyContact: { type: String },
+      productType: { type: String },
+      repository: { type: String, trim: true },
+      projectId: { type: Schema.Types.ObjectId, index: true },
+      tags: { type: [String], default: [] },
+      status: {
+        type: String,
+        enum: ["ACTIVE", "INACTIVE"],
+        default: "ACTIVE",
+        index: true,
+      },
+    },
+    { timestamps: true },
+  ),
+);
+SecurityProductModel.schema.index({ tenantId: 1, name: 1 }, { unique: true });
+
+/**
+ * Security engagement — a bounded security activity against one product.
+ * Scans link to an engagement via SecurityScan.engagementId.
+ */
+export const SecurityEngagementModel = mongoose.model(
+  "SecurityEngagement",
+  new Schema(
+    {
+      tenantId: { type: Schema.Types.ObjectId, required: true, index: true },
+      productId: { type: Schema.Types.ObjectId, required: true, index: true },
+      name: { type: String, required: true, trim: true },
+      description: { type: String },
+      leadUserId: { type: Schema.Types.ObjectId },
+      startDate: { type: Date },
+      endDate: { type: Date },
+      repository: { type: String, trim: true },
+      branch: { type: String },
+      status: {
+        type: String,
+        enum: ["PLANNED", "ACTIVE", "CLOSED"],
+        default: "PLANNED",
+        index: true,
+      },
+    },
+    { timestamps: true },
+  ),
+);
+SecurityEngagementModel.schema.index({ tenantId: 1, productId: 1 });

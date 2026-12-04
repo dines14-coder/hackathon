@@ -13,9 +13,10 @@ export interface WorkerHealthServer {
 /**
  * Minimal health endpoint for the worker process (no Express dependency —
  * the worker has no REST surface of its own). Reports real Redis status and
- * the queue registry; the processor count is honest — Phase 2 wires the SCM
- * webhook ingestion and CI execution sync processors, Phase 6 the alert
- * evaluation, dependency check and notification delivery processors.
+ * the queue registry; the processor count is honest — wired processors are
+ * SCM webhook ingestion, CI execution sync, security scan execution, scan
+ * findings ingestion, notification delivery (outbox + alerts), alert rule
+ * evaluation and dependency checks.
  */
 export function createHealthServer(
   config: WorkerConfig,

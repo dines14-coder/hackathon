@@ -5,10 +5,12 @@ import type { ExecutionStatus, ExecutionTrigger } from "@premortem/shared";
 export const EXECUTION_STATUS_LABELS: Record<ExecutionStatus, string> = {
   PENDING: "Pending",
   RUNNING: "Running",
+  CANCELLING: "Cancelling",
   SUCCEEDED: "Succeeded",
   FAILED: "Failed",
   CANCELLED: "Cancelled",
   UNKNOWN: "Unknown",
+  SKIPPED: "Skipped",
 };
 
 export const EXECUTION_STATUS_TONES: Record<
@@ -17,10 +19,12 @@ export const EXECUTION_STATUS_TONES: Record<
 > = {
   PENDING: "neutral",
   RUNNING: "info",
+  CANCELLING: "warning",
   SUCCEEDED: "success",
   FAILED: "danger",
   CANCELLED: "warning",
   UNKNOWN: "neutral",
+  SKIPPED: "neutral",
 };
 
 export const EXECUTION_TRIGGER_LABELS: Record<ExecutionTrigger, string> = {

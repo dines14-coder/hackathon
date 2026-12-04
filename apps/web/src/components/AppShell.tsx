@@ -19,6 +19,7 @@ const NAV: NavItem[] = [
   { label: "Environments", to: "/environments", permission: "environment:read", available: true },
   { label: "Integrations", to: "/integrations", permission: "integration:read", available: true },
   { label: "Pipelines", to: "/pipelines", permission: "pipeline:read", available: true },
+  { label: "Security", to: "/security", permission: "security:read", available: true },
   { label: "Monitoring", to: "/monitoring", permission: "monitoring:read", available: true },
   { label: "Logs", to: "/logs", permission: "monitoring:read", available: true },
   { label: "Incidents", to: "/incidents", permission: "monitoring:read", available: true },

@@ -15,6 +15,11 @@ export * from "./types";
 export * from "./errors";
 export * from "./registry";
 export * from "./http";
+export * from "./scanner/types";
+export * from "./scanner/definitions";
+export * from "./scanner/parseSarif";
+export * from "./scanner/parseTrivy";
+export * from "./scanner/parseGitleaks";
 export { githubScmDefinition } from "./github/scm";
 export { githubCiDefinition, mapCiStatus } from "./github/ci";
 export {

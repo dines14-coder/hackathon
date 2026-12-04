@@ -4,22 +4,27 @@ import { buildWorkerSupport, EnqueueJob } from "@premortem/api/worker-support";
 import { loadConfig } from "./config";
 import { createHealthServer } from "./healthServer";
 import { createLogger, getLogger } from "./logger";
+import { startNotificationSweeps, startPendingDeliverySweep } from "./notificationSweeps";
 import { registerProcessors } from "./processors";
-import { buildQueue, queueRegistry } from "./queues";
+import { buildQueue, jobOptions, queueRegistry } from "./queues";
+import { startRecoverySweep } from "./recovery";
+import { startRetentionSweeps } from "./retentionSweeps";
 
 /**
  * Pre-Mortem AI background worker (spec Task 5).
  *
  * Boots the shared domain services from @premortem/api/worker-support (same
  * repositories, secret store and execution service as the API), connects to
- * Redis (the BullMQ broker) and registers the Phase 2 processors:
- * `scm-processing` (webhook ingestion → pipeline auto-trigger) and
- * `ci-events` (real CI run sync with bounded re-polling), plus the Phase 6
- * observability processors: `monitoring-correlation` (alert rule
- * evaluation), `dependency-checks` (dependency health sweeps) and
- * `notification-delivery` (alert notification attempts). A periodic sweep
- * enqueues work per tenant/delivery; MongoDB is required — processors read
- * and write persisted state only.
+ * Redis (the BullMQ broker) and registers the processors:
+ * `scm-processing` (webhook ingestion → pipeline auto-trigger),
+ * `ci-events` (real CI run sync with bounded re-polling),
+ * `security-scans` (Phase 3 isolated scanner execution),
+ * `scan-ingestion` (findings normalization),
+ * `notification-delivery` (B7 outbox email delivery + Phase 6 alert
+ * notification attempts), `monitoring-correlation` (alert rule evaluation)
+ * and `dependency-checks` (dependency health sweeps). A periodic sweep
+ * enqueues Phase 6 work per tenant/delivery; MongoDB is required —
+ * processors read and write persisted state only.
  */
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -46,8 +51,11 @@ async function main(): Promise<void> {
       support = await buildWorkerSupport({
         mongoUri: config.MONGODB_URI,
         secretEncryptionKey: config.SECRET_ENCRYPTION_KEY,
+        notificationProviderUrl: config.NOTIFICATION_PROVIDER_URL,
+        notificationProviderToken: config.NOTIFICATION_PROVIDER_TOKEN,
+        notificationFromEmail: config.NOTIFICATION_FROM_EMAIL,
         enqueue: (async ({ queue, data, delayMs }) => {
-          await buildQueue(queue, redis).add(queue, data, delayMs ? { delay: delayMs } : {});
+          await buildQueue(queue, redis).add(queue, data, jobOptions(queue, delayMs));
         }) satisfies EnqueueJob,
         observability: {
           logRetentionDays: config.LOG_RETENTION_DAYS,
@@ -79,17 +87,21 @@ async function main(): Promise<void> {
     {
       db: support.db,
       executions: support.executions,
-      enqueue: support.enqueue,
+      securityScans: support.securityScans,
+      securityFindings: support.securityFindings,
+      notifications: support.notifications,
+      secrets: support.secrets,
       alerts: support.alerts,
       dependencies: support.dependencies,
-      notifications: support.notifications,
+      alertNotifications: support.alertNotifications,
+      enqueue: support.enqueue,
     },
     redis,
   );
 
   /**
    * Phase 6 sweep: enqueue per-tenant alert evaluation and dependency
-   * checks, plus due notification delivery attempts. Idempotent and
+   * checks, plus due alert notification delivery attempts. Idempotent and
    * tenant-scoped — a failed sweep is logged and retried on the next tick.
    */
   let sweeping = false;
@@ -122,6 +134,42 @@ async function main(): Promise<void> {
     config.OBSERVABILITY_SWEEP_INTERVAL_SECONDS * 1000,
   );
 
+  // Recovery sweep: re-enqueues lost webhook events and re-syncs stale
+  // executions (bounded) — runs once at startup, then every minute.
+  const recoveryTimer = startRecoverySweep(
+    { db: support.db, executions: support.executions, enqueue: support.enqueue },
+    60_000,
+  );
+
+  // B7 notification sweeps: overdue remediation and accepted-risk expiry —
+  // once at startup, then hourly.
+  const notificationSweepTimer = startNotificationSweeps(
+    { notifications: support.notifications },
+    60 * 60_000,
+  );
+
+  // Gap 10: lost delivery jobs recover on a fast cadence (every 5 minutes)
+  // so emails are not stuck PENDING for up to an hour after an outage.
+  const pendingDeliveryTimer = startPendingDeliverySweep(
+    { notifications: support.notifications },
+    5 * 60_000,
+  );
+
+  // B9 retention sweeps: purge aged findings and terminal notifications per
+  // tenant (both audited) — once at startup, then daily.
+  const retentionTimer = startRetentionSweeps(
+    {
+      db: support.db,
+      securityFindings: support.securityFindings,
+      notifications: support.notifications,
+    },
+    {
+      findingsRetentionDays: config.FINDINGS_RETENTION_DAYS,
+      notificationRetentionDays: config.NOTIFICATION_RETENTION_DAYS,
+    },
+    24 * 60 * 60_000,
+  );
+
   const health = createHealthServer(config, redis);
   health.server.listen(config.WORKER_PORT, () => {
     log.info(
@@ -133,7 +181,7 @@ async function main(): Promise<void> {
         })),
         processors: processors.map((w) => w.name),
       },
-      "worker started (Phase 2 + Phase 6 processors registered)",
+      "worker started (Phase 2 + Phase 3 + Phase 6 processors registered)",
     );
   });
 
@@ -143,6 +191,10 @@ async function main(): Promise<void> {
     shuttingDown = true;
     log.info({ signal }, "shutting down");
     clearInterval(sweepTimer);
+    clearInterval(recoveryTimer);
+    clearInterval(notificationSweepTimer);
+    clearInterval(pendingDeliveryTimer);
+    clearInterval(retentionTimer);
     await Promise.all(processors.map((w) => w.close().catch(() => undefined)));
     await health.close().catch(() => undefined);
     await support!.close().catch(() => undefined);

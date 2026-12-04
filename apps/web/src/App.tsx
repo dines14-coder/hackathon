@@ -23,6 +23,11 @@ import { ProjectDetail } from "./pages/ProjectDetail";
 import { Projects } from "./pages/Projects";
 import { Register } from "./pages/Register";
 import { ResetPassword } from "./pages/ResetPassword";
+import { SecurityFindingDetail } from "./pages/SecurityFindingDetail";
+import { SecurityFindings } from "./pages/SecurityFindings";
+import { SecurityOverview } from "./pages/SecurityOverview";
+import { SecurityScanDetail } from "./pages/SecurityScanDetail";
+import { SecurityScans } from "./pages/SecurityScans";
 import { Settings } from "./pages/Settings";
 import { UnavailablePage, UNAVAILABLE_FEATURES } from "./pages/UnavailablePage";
 import { Users } from "./pages/Users";
@@ -56,6 +61,11 @@ export default function App() {
           <Route path="/pipelines/:pipelineId" element={<PipelineDetail />} />
           <Route path="/pipelines/:pipelineId/runs" element={<PipelineRuns />} />
           <Route path="/executions/:executionId" element={<ExecutionDetail />} />
+          <Route path="/security" element={<SecurityOverview />} />
+          <Route path="/security/findings" element={<SecurityFindings />} />
+          <Route path="/security/findings/:findingId" element={<SecurityFindingDetail />} />
+          <Route path="/security/scans" element={<SecurityScans />} />
+          <Route path="/security/scans/:scanId" element={<SecurityScanDetail />} />
           <Route path="/users" element={<Users />} />
           <Route path="/audit" element={<Audit />} />
           <Route path="/settings" element={<Settings />} />

@@ -1,5 +1,5 @@
 import { Job, Worker } from "bullmq";
-import { QueueName } from "@premortem/shared";
+import { QueueName, TERMINAL_EXECUTION_STATUSES } from "@premortem/shared";
 import {
   AlertService,
   DependencyService,
@@ -7,11 +7,18 @@ import {
   ExecutionService,
   MAX_SYNC_POLLS,
   NotificationService,
+  SecurityFindingService,
+  SecurityNotificationService,
+  SecurityScanService,
   WorkerSupport,
 } from "@premortem/api/worker-support";
+import type { SecretStore } from "@premortem/api/worker-support";
 import { ConnectorError } from "@premortem/connectors";
 import Redis from "ioredis";
 import { getLogger } from "./logger";
+import { notificationDeliveryProcessor as outboxDeliveryProcessor } from "./notificationDeliveryProcessor";
+import { scanIngestionProcessor } from "./scanIngestionProcessor";
+import { securityScanProcessor } from "./securityScanProcessor";
 
 /**
  * BullMQ processors (spec Task 5). Every processor is tenant-scoped by the
@@ -33,18 +40,24 @@ export const CI_POLL_DELAY_MS = 30_000;
 export interface ProcessorSupport {
   db: WorkerSupport["db"];
   executions: ExecutionService;
-  enqueue: EnqueueJob;
-  /** Phase 6 observability services (alert rules, dependency checks, notifications). */
+  // Phase 3 — Security Command Center
+  securityScans: SecurityScanService;
+  securityFindings: SecurityFindingService;
+  notifications: SecurityNotificationService;
+  secrets: SecretStore;
+  // Phase 6 — observability services (alert rules, dependency checks, notifications)
   alerts: AlertService;
   dependencies: DependencyService;
-  notifications: NotificationService;
+  alertNotifications: NotificationService;
+  enqueue: EnqueueJob;
 }
 
 /**
  * CI execution sync: refreshes one execution from the real provider and, when
- * it is still RUNNING inside the sync window, re-queues itself with a delay.
- * The window cap is enforced inside ExecutionService.sync (honest UNKNOWN on
- * exhaustion) — this processor only drives the polling cadence.
+ * it is still in flight (RUNNING or CANCELLING — a requested cancellation is
+ * only reflected once the provider confirms it), re-queues itself with a
+ * delay. The window cap is enforced inside ExecutionService.sync (honest
+ * UNKNOWN on exhaustion) — this processor only drives the polling cadence.
  */
 export async function ciEventsProcessor(
   support: ProcessorSupport,
@@ -60,7 +73,7 @@ export async function ciEventsProcessor(
   }
   const count = typeof pollCount === "number" ? pollCount : 0;
   const result = await support.executions.sync(tenantId, executionId, { pollCount: count });
-  if (result.status === "RUNNING" && count < MAX_SYNC_POLLS) {
+  if (!TERMINAL_EXECUTION_STATUSES.includes(result.status) && count < MAX_SYNC_POLLS) {
     await support.enqueue({
       queue: "ci-events",
       data: { tenantId, executionId, pollCount: count + 1 },
@@ -96,14 +109,29 @@ export async function scmProcessingProcessor(
   if (event.status === "PROCESSED") {
     return; // idempotent re-delivery
   }
+  // Ownership (A2.6): the job payload must match the persisted event — a
+  // mislabeled job can never trigger another tenant's pipelines.
+  if (event.tenantId !== tenantId || event.integrationId !== integrationId) {
+    getLogger().warn(
+      { webhookEventId, jobTenantId: tenantId, eventTenantId: event.tenantId },
+      "scm-processing: tenant/integration mismatch — refusing to process",
+    );
+    await support.db.webhookEvents.markStatus(webhookEventId, "FAILED");
+    await support.db.webhookEvents.recordError(
+      webhookEventId,
+      "tenant/integration mismatch between job payload and persisted event",
+    );
+    return;
+  }
   try {
     await support.db.webhookEvents.markStatus(webhookEventId, "VERIFIED");
     const started = await support.executions.triggerFromWebhook(
-      tenantId,
+      event.tenantId,
       {
         eventType: event.eventType,
         integrationId,
         metadata: event.metadata,
+        sourceEventId: event.id,
       },
       SYSTEM_ACTOR,
     );
@@ -125,11 +153,11 @@ export async function scmProcessingProcessor(
 }
 
 /**
- * Alert-rule evaluation sweep: evaluates every enabled rule for one tenant,
- * firing/resolving alerts, auto-creating incidents and routing notifications
- * through the shared domain services. Rule-evaluation errors are data
- * issues, not transient failures — log and continue; the next sweep retries
- * naturally.
+ * Alert-rule evaluation sweep (Phase 6): evaluates every enabled rule for one
+ * tenant, firing/resolving alerts, auto-creating incidents and routing
+ * notifications through the shared domain services. Rule-evaluation errors
+ * are data issues, not transient failures — log and continue; the next sweep
+ * retries naturally.
  */
 export async function monitoringCorrelationProcessor(
   support: ProcessorSupport,
@@ -154,10 +182,11 @@ export async function monitoringCorrelationProcessor(
 }
 
 /**
- * Dependency health sweep: runs real checks for every enabled dependency of
- * one tenant (guarded HTTP targets, integration status, honest UNKNOWN for
- * sources without an authorized collector). Per-dependency failures are
- * recorded on the check history inside the service — never rethrown.
+ * Dependency health sweep (Phase 6): runs real checks for every enabled
+ * dependency of one tenant (guarded HTTP targets, integration status, honest
+ * UNKNOWN for sources without an authorized collector). Per-dependency
+ * failures are recorded on the check history inside the service — never
+ * rethrown.
  */
 export async function dependencyCheckProcessor(
   support: ProcessorSupport,
@@ -179,12 +208,12 @@ export async function dependencyCheckProcessor(
 }
 
 /**
- * Notification delivery attempt: one attempt per job. The service handles
- * retry bookkeeping (attempt count, exponential nextAttemptAt, terminal
- * FAILED) and swallows transport errors, so the processor only validates
- * the payload.
+ * Phase 6 alert notification delivery attempt: one attempt per job. The
+ * service handles retry bookkeeping (attempt count, exponential
+ * nextAttemptAt, terminal FAILED) and swallows transport errors, so the
+ * processor only validates the payload.
  */
-export async function notificationDeliveryProcessor(
+export async function alertDeliveryProcessor(
   support: ProcessorSupport,
   job: Job,
 ): Promise<void> {
@@ -192,16 +221,47 @@ export async function notificationDeliveryProcessor(
   if (!tenantId || !deliveryId) {
     throw new Error(`invalid notification-delivery job ${job.id}: missing tenantId/deliveryId`);
   }
-  await support.notifications.deliver(tenantId, deliveryId);
+  await support.alertNotifications.deliver(tenantId, deliveryId);
+}
+
+/**
+ * `notification-delivery` dispatcher. The queue is shared by two producers:
+ * Phase 6 alert deliveries carry `deliveryId` (NotificationDeliveryRecord),
+ * Phase 3 security outbox entries carry `notificationId`
+ * (SecurityNotificationRecord). Route by payload key so each side keeps its
+ * own retry/attempt bookkeeping.
+ */
+export async function notificationDeliveryProcessor(
+  support: ProcessorSupport,
+  job: Job,
+): Promise<void> {
+  const { notificationId, deliveryId } = job.data as {
+    notificationId?: string;
+    deliveryId?: string;
+  };
+  if (notificationId) {
+    await outboxDeliveryProcessor({ notifications: support.notifications }, job);
+    return;
+  }
+  if (deliveryId) {
+    await alertDeliveryProcessor(support, job);
+    return;
+  }
+  throw new Error(
+    `invalid notification-delivery job ${job.id}: missing notificationId/deliveryId`,
+  );
 }
 
 /**
  * Registers BullMQ workers for the queues that have real processors:
  * Phase 2 — `ci-events` (execution sync) and `scm-processing` (webhook
- * ingestion + pipeline auto-trigger). Phase 6 — `monitoring-correlation`
- * (alert rule evaluation), `dependency-checks` (dependency health sweep)
- * and `notification-delivery` (alert notification attempts). All other
- * queues remain declared but idle until their source systems land.
+ * ingestion + pipeline auto-trigger). Phase 3 — `security-scans` (isolated
+ * scanner execution), `scan-ingestion` (findings ingestion) and
+ * `notification-delivery` (B7 outbox emails). Phase 6 —
+ * `monitoring-correlation` (alert rule evaluation), `dependency-checks`
+ * (dependency health sweep) and `notification-delivery` (alert notification
+ * attempts). All other queues remain declared but idle until their source
+ * systems land.
  */
 export function registerProcessors(support: ProcessorSupport, redis: Redis): Worker[] {
   const workers: Worker[] = [];
@@ -225,7 +285,58 @@ export function registerProcessors(support: ProcessorSupport, redis: Redis): Wor
     new Worker("dependency-checks", async (job) => dependencyCheckProcessor(support, job), options),
   );
   workers.push(
-    new Worker("notification-delivery", async (job) => notificationDeliveryProcessor(support, job), options),
+    new Worker(
+      "security-scans",
+      async (job) =>
+        securityScanProcessor(
+          {
+            db: support.db,
+            securityScans: support.securityScans,
+            secrets: support.secrets,
+            enqueue: support.enqueue,
+          },
+          job,
+        ),
+      {
+        connection: redis,
+        // One checkout + scanner process at a time: scanner binaries are
+        // heavy, and scans must never contend for resources (B9 limits).
+        // Retry policy (attempts/backoff) is a JOB-level option in BullMQ
+        // v5, set by the producing side — the API producer applies
+        // attempts: 2 with exponential backoff for security-scans.
+        concurrency: 1,
+      },
+    ),
+  );
+  workers.push(
+    new Worker(
+      "scan-ingestion",
+      async (job) =>
+        scanIngestionProcessor(
+          { db: support.db, securityFindings: support.securityFindings },
+          job,
+        ),
+      {
+        connection: redis,
+        // Findings upserts are cheap relative to scans; two in flight is
+        // plenty. Retries are job-level (producer sets attempts: 3).
+        concurrency: 2,
+      },
+    ),
+  );
+  workers.push(
+    new Worker(
+      "notification-delivery",
+      async (job) => notificationDeliveryProcessor(support, job),
+      {
+        connection: redis,
+        // Retry policy lives inside the notification services: bounded
+        // persisted attempts + self re-enqueue (outbox) and sweep-driven
+        // re-enqueue (alerts). BullMQ retries are intentionally off so
+        // attempts never double-count.
+        concurrency: 4,
+      },
+    ),
   );
 
   for (const worker of workers) {
@@ -239,11 +350,13 @@ export function registerProcessors(support: ProcessorSupport, redis: Redis): Wor
   return workers;
 }
 
-/** Queue names with a live processor (Phase 2 + Phase 6). */
+/** Queue names with a live processor (for the health registry). */
 export function processedQueueNames(): QueueName[] {
   return [
     "scm-processing",
     "ci-events",
+    "security-scans",
+    "scan-ingestion",
     "monitoring-correlation",
     "dependency-checks",
     "notification-delivery",

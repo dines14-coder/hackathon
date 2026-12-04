@@ -54,10 +54,13 @@ describe("createGuardedHttpClient (SSRF guard)", () => {
   });
 
   it("proxies allowlisted HTTPS requests and parses JSON bodies", async () => {
-    const fetchImpl = vi.fn(async () => {
-      const headers = new Headers({ "content-type": "application/json" });
-      return new Response(JSON.stringify({ ok: true }), { status: 201, headers });
-    }) as unknown as typeof fetch;
+    const spy = vi.fn(
+      async (_input: string | URL, _init?: RequestInit): Promise<Response> => {
+        const headers = new Headers({ "content-type": "application/json" });
+        return new Response(JSON.stringify({ ok: true }), { status: 201, headers });
+      },
+    );
+    const fetchImpl = spy as unknown as typeof fetch;
     const client = createGuardedHttpClient({ allowlist: ["api.github.com"], fetchImpl });
     const res = await client.request("https://api.github.com/repos/a/b", {
       method: "POST",
@@ -65,9 +68,9 @@ describe("createGuardedHttpClient (SSRF guard)", () => {
     });
     expect(res.status).toBe(201);
     expect(res.body).toEqual({ ok: true });
-    const init = fetchImpl.mock.calls[0]?.[1] as RequestInit;
-    expect(init.redirect).toBe("error");
-    expect(init.signal).toBeInstanceOf(AbortSignal);
+    const init = spy.mock.calls[0]?.[1];
+    expect(init?.redirect).toBe("error");
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
   });
 
   it("maps upstream failures to retryable ConnectorErrors", async () => {

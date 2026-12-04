@@ -54,6 +54,25 @@ const envSchema = z.object({
     .default(10_000),
   /** Optional webhook URL for WEBHOOK notification deliveries. */
   NOTIFICATION_WEBHOOK_URL: z.string().url().optional(),
+
+  // ---- Phase 3 — security notification delivery (email outbox). ----
+  /**
+   * B7: optional email delivery provider — must match the API's
+   * configuration so both sides attempt the same real endpoint.
+   */
+  NOTIFICATION_PROVIDER_URL: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().url().optional(),
+  ),
+  NOTIFICATION_PROVIDER_TOKEN: z.preprocess(
+    (v) => (v === "" ? undefined : v),
+    z.string().min(1).optional(),
+  ),
+  NOTIFICATION_FROM_EMAIL: z.string().email().default("security@premortem.local"),
+  /** B9 retention: terminal notifications older than this are purged. */
+  NOTIFICATION_RETENTION_DAYS: z.coerce.number().int().min(1).default(30),
+  /** B9 retention: findings last seen before this many days ago are purged. */
+  FINDINGS_RETENTION_DAYS: z.coerce.number().int().min(1).default(90),
 });
 
 export type WorkerConfig = z.infer<typeof envSchema> & {

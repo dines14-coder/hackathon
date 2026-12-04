@@ -19,13 +19,6 @@ export const UNAVAILABLE_FEATURES: UnavailableFeature[] = [
       "Predictive risk scoring across code, infrastructure and deployment patterns. The classification policy that will govern this engine is already manageable in Settings.",
   },
   {
-    path: "/security",
-    title: "Security",
-    phase: 4,
-    description:
-      "Security scan ingestion, vulnerability correlation and the AI Security Gateway data controls.",
-  },
-  {
     path: "/deployments",
     title: "Deployments",
     phase: 3,

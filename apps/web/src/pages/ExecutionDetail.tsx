@@ -28,6 +28,7 @@ function formatDuration(start?: string, end?: string): string {
 
 function StageRow({ detail }: { detail: StageExecutionDetailDTO }) {
   const externalUrl = detail.externalRef?.url;
+  const scanId = detail.externalRef?.scanId;
   return (
     <li className="flex flex-wrap items-start justify-between gap-3 py-3">
       <div className="min-w-0">
@@ -65,6 +66,14 @@ function StageRow({ detail }: { detail: StageExecutionDetailDTO }) {
         >
           Provider run ↗
         </a>
+      )}
+      {scanId && (
+        <Link
+          to={`/security/scans/${scanId}`}
+          className="text-sm font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400"
+        >
+          Security scan ↗
+        </Link>
       )}
     </li>
   );

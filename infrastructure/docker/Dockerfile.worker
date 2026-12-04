@@ -1,21 +1,61 @@
 # Worker service image. Build from the monorepo root:
 #   docker build -f infrastructure/docker/Dockerfile.worker -t premortem-worker .
+#
+# The scan worker is the ONLY place in the platform that runs scanner
+# binaries (B2), so this image ships the pinned toolchain: git (source
+# checkout), Semgrep (SAST), Trivy (image/container scanning) and Gitleaks
+# (secret detection). Versions are build ARGs so operators can pin exactly
+# what their scanners were validated against; they default to the versions
+# the CI suite runs against.
 FROM node:20-alpine AS base
 WORKDIR /app
 
-COPY package.json ./
+ARG SEMGREP_VERSION=1.188.0
+ARG TRIVY_VERSION=0.70.0
+ARG GITLEAKS_VERSION=8.21.2
+
+# Scanner toolchain (gap 2). git is required by the checkout step; the three
+# scanners are pinned binaries. Semgrep ships as a Python wheel; Trivy and
+# Gitleaks are static Go binaries taken from their GitHub releases. Both
+# tarballs are verified against the upstream SHA-256 checksums files before
+# installation.
+# NOTE: Trivy pinning caveat — several 0.5x releases (e.g. 0.52.2) were
+# published without binary assets, so the pin must point at a release whose
+# Linux-64bit tarball actually exists (0.70.0 verified).
+RUN apk add --no-cache git python3 py3-pip \
+ && pip3 install --no-cache-dir --break-system-packages "semgrep==${SEMGREP_VERSION}" \
+ && wget -q "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" -O "/tmp/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" \
+ && wget -q "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_checksums.txt" -O /tmp/trivy_checksums.txt \
+ && cd /tmp && grep "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" trivy_checksums.txt | sha256sum -c - \
+ && tar -xzf "/tmp/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" -C /usr/local/bin trivy \
+ && wget -q "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -O "/tmp/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
+ && wget -q "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" -O /tmp/gitleaks_checksums.txt \
+ && cd /tmp && grep "gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" gitleaks_checksums.txt | sha256sum -c - \
+ && tar -xzf "/tmp/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -C /usr/local/bin gitleaks \
+ && rm -f /tmp/trivy* /tmp/gitleaks* \
+ && git --version && semgrep --version && trivy --version && gitleaks version
+
+# Workspace install: the worker imports @premortem/api/worker-support,
+# @premortem/connectors, @premortem/scanners and @premortem/shared, so all
+# four source packages must ship with the image.
+COPY package.json package-lock.json ./
 COPY apps/api/package.json apps/api/package.json
 COPY apps/worker/package.json apps/worker/package.json
-COPY apps/web/package.json apps/web/package.json
 COPY packages/shared/package.json packages/shared/package.json
-RUN npm install --no-audit --no-fund --omit=dev
+COPY packages/connectors/package.json packages/connectors/package.json
+COPY packages/scanners/package.json packages/scanners/package.json
+RUN npm ci --no-audit --no-fund --omit=dev
 
+COPY apps/api apps/api
 COPY apps/worker apps/worker
 COPY packages/shared packages/shared
+COPY packages/connectors packages/connectors
+COPY packages/scanners packages/scanners
 COPY tsconfig.base.json ./
 
 EXPOSE 4002
 ENV NODE_ENV=production
-# Run as the unprivileged node user (least privilege).
+# Run as the unprivileged node user (least privilege). Scanner caches live
+# under the node user's home directory, which is writable.
 USER node
 CMD ["npx", "tsx", "apps/worker/src/index.ts"]
