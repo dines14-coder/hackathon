@@ -30,10 +30,10 @@ describe("worker health server", () => {
     expect(body).toMatchObject({
       status: "ok",
       redis: "connected",
-      processors: 2,
-      phase: 2,
+      processors: 5,
+      phase: 6,
     });
-    // 12 queues defined in @premortem/shared; Phase 2 wires two processors.
+    // 12 queues defined in @premortem/shared; Phase 2 + 6 wire five processors.
     expect(body.queues).toBe(12);
   });
 

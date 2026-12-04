@@ -58,6 +58,28 @@ const envSchema = z.object({
   LOG_LEVEL: z
     .enum(["fatal", "error", "warn", "info", "debug", "trace"])
     .default("info"),
+  // ---- Phase 6 — observability, incidents, dependencies and alerts ----
+  /** Log retention in days (TTL boundary computed at ingestion). */
+  LOG_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
+  /** Monitoring-sample retention in days (TTL boundary). */
+  METRIC_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(90),
+  /** Dependency-check history retention in days (TTL boundary). */
+  DEPENDENCY_CHECK_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(90),
+  /**
+   * SSRF allowlist for dependency URL checks (comma-separated hostnames).
+   * Production deployments must list their real internal/external targets;
+   * loopback is additionally allowed outside production.
+   */
+  DEPENDENCY_CHECK_ALLOWED_HOSTS: z.string().default("localhost,127.0.0.1"),
+  /** Per-check HTTP timeout for dependency URL checks. */
+  DEPENDENCY_CHECK_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(500)
+    .max(60_000)
+    .default(10_000),
+  /** Optional webhook URL for WEBHOOK notification deliveries. */
+  NOTIFICATION_WEBHOOK_URL: optionalSecret.pipe(z.string().url().optional()),
 });
 
 export type AppConfig = z.infer<typeof envSchema> & {

@@ -14,8 +14,12 @@ import { buildQueue, queueRegistry } from "./queues";
  * repositories, secret store and execution service as the API), connects to
  * Redis (the BullMQ broker) and registers the Phase 2 processors:
  * `scm-processing` (webhook ingestion → pipeline auto-trigger) and
- * `ci-events` (real CI run sync with bounded re-polling). MongoDB is required
- * — processors read and write persisted state only.
+ * `ci-events` (real CI run sync with bounded re-polling), plus the Phase 6
+ * observability processors: `monitoring-correlation` (alert rule
+ * evaluation), `dependency-checks` (dependency health sweeps) and
+ * `notification-delivery` (alert notification attempts). A periodic sweep
+ * enqueues work per tenant/delivery; MongoDB is required — processors read
+ * and write persisted state only.
  */
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -45,6 +49,17 @@ async function main(): Promise<void> {
         enqueue: (async ({ queue, data, delayMs }) => {
           await buildQueue(queue, redis).add(queue, data, delayMs ? { delay: delayMs } : {});
         }) satisfies EnqueueJob,
+        observability: {
+          logRetentionDays: config.LOG_RETENTION_DAYS,
+          metricRetentionDays: config.METRIC_RETENTION_DAYS,
+          dependencyCheckRetentionDays: config.DEPENDENCY_CHECK_RETENTION_DAYS,
+          dependencyCheckAllowedHosts: config.DEPENDENCY_CHECK_ALLOWED_HOSTS.split(",")
+            .map((host) => host.trim())
+            .filter(Boolean),
+          dependencyCheckAllowLocalhost: !config.isProduction,
+          dependencyCheckTimeoutMs: config.DEPENDENCY_CHECK_TIMEOUT_MS,
+          notificationWebhookUrl: config.NOTIFICATION_WEBHOOK_URL,
+        },
       });
       break;
     } catch (err) {
@@ -61,8 +76,50 @@ async function main(): Promise<void> {
   }
 
   const processors = registerProcessors(
-    { db: support.db, executions: support.executions, enqueue: support.enqueue },
+    {
+      db: support.db,
+      executions: support.executions,
+      enqueue: support.enqueue,
+      alerts: support.alerts,
+      dependencies: support.dependencies,
+      notifications: support.notifications,
+    },
     redis,
+  );
+
+  /**
+   * Phase 6 sweep: enqueue per-tenant alert evaluation and dependency
+   * checks, plus due notification delivery attempts. Idempotent and
+   * tenant-scoped — a failed sweep is logged and retried on the next tick.
+   */
+  let sweeping = false;
+  const sweep = async (): Promise<void> => {
+    if (sweeping) return;
+    sweeping = true;
+    try {
+      for (const tenantId of await support.db.alertRules.listEnabledTenants()) {
+        await support.enqueue({ queue: "monitoring-correlation", data: { tenantId } });
+      }
+      for (const tenantId of await support.db.dependencies.listEnabledTenants()) {
+        await support.enqueue({ queue: "dependency-checks", data: { tenantId } });
+      }
+      const due = await support.db.notificationDeliveries.listPendingBefore(new Date());
+      for (const delivery of due) {
+        await support.enqueue({
+          queue: "notification-delivery",
+          data: { tenantId: delivery.tenantId, deliveryId: delivery.id },
+        });
+      }
+    } catch (err) {
+      log.warn({ err: (err as Error).message }, "observability sweep failed");
+    } finally {
+      sweeping = false;
+    }
+  };
+  void sweep();
+  const sweepTimer = setInterval(
+    () => void sweep(),
+    config.OBSERVABILITY_SWEEP_INTERVAL_SECONDS * 1000,
   );
 
   const health = createHealthServer(config, redis);
@@ -76,7 +133,7 @@ async function main(): Promise<void> {
         })),
         processors: processors.map((w) => w.name),
       },
-      "worker started (Phase 2 processors registered)",
+      "worker started (Phase 2 + Phase 6 processors registered)",
     );
   });
 
@@ -85,6 +142,7 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     log.info({ signal }, "shutting down");
+    clearInterval(sweepTimer);
     await Promise.all(processors.map((w) => w.close().catch(() => undefined)));
     await health.close().catch(() => undefined);
     await support!.close().catch(() => undefined);

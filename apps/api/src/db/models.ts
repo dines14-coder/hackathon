@@ -488,3 +488,305 @@ WebhookEventModel.schema.index(
   { integrationId: 1, deliveryId: 1 },
   { unique: true, sparse: true },
 );
+
+// ---------------------------------------------------------------------------
+// Phase 6 — Observability, incidents, dependencies and alerts
+// ---------------------------------------------------------------------------
+// Raw telemetry is bounded: append-only with TTL expiry (retention from
+// config) and scoped compound indexes so reads stay indexed (ADR-007).
+
+/** Timeline events embedded in incidents (bounded — see pushTimeline). */
+const IncidentTimelineEventSchema = new Schema(
+  {
+    id: { type: String, required: true },
+    type: { type: String, required: true },
+    actorEmail: { type: String, required: true },
+    message: { type: String, required: true },
+    metadata: { type: Schema.Types.Mixed },
+    createdAt: { type: Date, required: true },
+  },
+  { _id: false },
+);
+
+/** Evidence references and root-cause records embedded in incidents. */
+const IncidentEvidenceSchema = new Schema(
+  {
+    kind: {
+      type: String,
+      enum: ["LOG", "MONITORING_EVENT", "DEPENDENCY_CHECK", "PIPELINE_EXECUTION"],
+      required: true,
+    },
+    refId: { type: String, required: true },
+    summary: { type: String },
+  },
+  { _id: false },
+);
+
+const IncidentRootCauseSchema = new Schema(
+  {
+    id: { type: String, required: true },
+    title: { type: String, required: true },
+    description: { type: String, required: true },
+    type: { type: String, enum: ["CONFIRMED", "HYPOTHESIS"], required: true },
+    evidence: { type: [IncidentEvidenceSchema], default: [] },
+    createdBy: { type: String, required: true },
+    createdAt: { type: Date, required: true },
+    updatedAt: { type: Date, required: true },
+  },
+  { _id: false },
+);
+
+export const MonitoringEventModel = mongoose.model(
+  "MonitoringEvent",
+  new Schema(
+    {
+      tenantId: { type: Schema.Types.ObjectId, required: true, index: true },
+      projectId: { type: Schema.Types.ObjectId, required: true, index: true },
+      environmentId: { type: String },
+      service: { type: String, required: true, index: true },
+      metric: { type: String, required: true, index: true },
+      value: { type: Number, required: true },
+      unit: { type: String },
+      tags: { type: Schema.Types.Mixed },
+      source: { type: String, required: true },
+      occurredAt: { type: Date, required: true },
+      /** Retention boundary: computed from occurredAt + config at ingestion. */
+      expiresAt: { type: Date, index: { expireAfterSeconds: 0 } },
+    },
+    { timestamps: true },
+  ),
+);
+MonitoringEventModel.schema.index({ tenantId: 1, projectId: 1, occurredAt: -1 });
+MonitoringEventModel.schema.index({ tenantId: 1, metric: 1, occurredAt: -1 });
+
+export const ServiceSnapshotModel = mongoose.model(
+  "ServiceSnapshot",
+  new Schema(
+    {
+      tenantId: { type: Schema.Types.ObjectId, required: true, index: true },
+      projectId: { type: Schema.Types.ObjectId, required: true, index: true },
+      environmentId: { type: String },
+      service: { type: String, required: true },
+      status: {
+        type: String,
+        enum: ["UP", "DEGRADED", "DOWN", "UNKNOWN"],
+        default: "UNKNOWN",
+      },
+      availabilityPercent: { type: Number },
+      errorRate: { type: Number },
+      responseTimeP50Ms: { type: Number },
+      lastEventAt: { type: Date, required: true },
+    },
+    { timestamps: { createdAt: false, updatedAt: true } },
+  ),
+);
+ServiceSnapshotModel.schema.index(
+  { tenantId: 1, projectId: 1, environmentId: 1, service: 1 },
+  { unique: true },
+);
+
+export const LogEntryModel = mongoose.model(
+  "LogEntry",
+  new Schema(
+    {
+      tenantId: { type: Schema.Types.ObjectId, required: true, index: true },
+      projectId: { type: Schema.Types.ObjectId, required: true, index: true },
+      environmentId: { type: String, index: true },
+      service: { type: String, required: true, index: true },
+      severity: { type: String, required: true, index: true },
+      message: { type: String, required: true },
+      fields: { type: Schema.Types.Mixed },
+      requestId: { type: String, index: true },
+      correlationId: { type: String, index: true },
+      source: { type: String, required: true },
+      redacted: { type: Boolean, default: false },
+      timestamp: { type: Date, required: true },
+      /** Retention boundary: computed from timestamp + config at ingestion. */
+      expiresAt: { type: Date, index: { expireAfterSeconds: 0 } },
+    },
+    { timestamps: { createdAt: true, updatedAt: false } },
+  ),
+);
+LogEntryModel.schema.index({ tenantId: 1, timestamp: -1 });
+LogEntryModel.schema.index({ tenantId: 1, environmentId: 1, timestamp: -1 });
+LogEntryModel.schema.index({ tenantId: 1, severity: 1, timestamp: -1 });
+
+export const AlertRuleModel = mongoose.model(
+  "AlertRule",
+  new Schema(
+    {
+      tenantId: { type: Schema.Types.ObjectId, required: true, index: true },
+      name: { type: String, required: true, trim: true },
+      description: { type: String },
+      projectId: { type: Schema.Types.ObjectId, index: true },
+      environmentId: { type: String },
+      metric: { type: String, required: true },
+      operator: {
+        type: String,
+        enum: ["GT", "GTE", "LT", "LTE"],
+        required: true,
+      },
+      threshold: { type: Number, required: true },
+      windowSeconds: { type: Number, required: true, default: 300 },
+      severity: {
+        type: String,
+        enum: ["INFO", "WARNING", "CRITICAL"],
+        required: true,
+      },
+      enabled: { type: Boolean, default: true, index: true },
+      autoCreateIncident: { type: Boolean, default: false },
+      notificationChannels: { type: [String], default: [] },
+      createdBy: { type: String, required: true },
+    },
+    { timestamps: true },
+  ),
+);
+
+export const AlertModel = mongoose.model(
+  "Alert",
+  new Schema(
+    {
+      tenantId: { type: Schema.Types.ObjectId, required: true, index: true },
+      ruleId: { type: Schema.Types.ObjectId, required: true, index: true },
+      projectId: { type: Schema.Types.ObjectId, index: true },
+      environmentId: { type: String },
+      severity: { type: String, required: true },
+      status: {
+        type: String,
+        enum: ["FIRING", "ACKNOWLEDGED", "RESOLVED", "SUPPRESSED"],
+        default: "FIRING",
+        index: true,
+      },
+      dedupKey: { type: String, required: true, unique: true },
+      summary: { type: String, required: true },
+      evaluationCount: { type: Number, default: 1 },
+      firstFiredAt: { type: Date, required: true },
+      lastFiredAt: { type: Date, required: true },
+      resolvedAt: { type: Date },
+      acknowledgedBy: { type: String },
+      acknowledgedAt: { type: Date },
+      suppressUntil: { type: Date },
+      relatedIncidentId: { type: Schema.Types.ObjectId },
+    },
+    { timestamps: true },
+  ),
+);
+
+export const NotificationDeliveryModel = mongoose.model(
+  "NotificationDelivery",
+  new Schema(
+    {
+      tenantId: { type: Schema.Types.ObjectId, required: true, index: true },
+      alertId: { type: Schema.Types.ObjectId, required: true, index: true },
+      channel: { type: String, required: true },
+      status: {
+        type: String,
+        enum: ["PENDING", "SENT", "FAILED", "RETRYING"],
+        default: "PENDING",
+        index: true,
+      },
+      attempts: { type: Number, default: 0 },
+      lastError: { type: String },
+      nextAttemptAt: { type: Date },
+      deliveredAt: { type: Date },
+    },
+    { timestamps: true },
+  ),
+);
+
+export const IncidentModel = mongoose.model(
+  "Incident",
+  new Schema(
+    {
+      tenantId: { type: Schema.Types.ObjectId, required: true, index: true },
+      title: { type: String, required: true, trim: true },
+      description: { type: String },
+      severity: {
+        type: String,
+        enum: ["LOW", "MEDIUM", "HIGH", "CRITICAL"],
+        required: true,
+        index: true,
+      },
+      priority: {
+        type: String,
+        enum: ["P1", "P2", "P3", "P4"],
+        default: "P3",
+      },
+      status: {
+        type: String,
+        enum: ["OPEN", "ACKNOWLEDGED", "INVESTIGATING", "RESOLVED", "CLOSED"],
+        default: "OPEN",
+        index: true,
+      },
+      source: { type: String, enum: ["MANUAL", "ALERT"], required: true },
+      projectId: { type: Schema.Types.ObjectId, index: true },
+      environmentId: { type: String },
+      assigneeId: { type: Schema.Types.ObjectId },
+      createdBy: { type: String, required: true },
+      alertIds: { type: [Schema.Types.ObjectId], default: [] },
+      timeline: { type: [IncidentTimelineEventSchema], default: [] },
+      rootCauses: { type: [IncidentRootCauseSchema], default: [] },
+      resolvedAt: { type: Date },
+      closedAt: { type: Date },
+    },
+    { timestamps: true },
+  ),
+);
+
+export const DependencyModel = mongoose.model(
+  "Dependency",
+  new Schema(
+    {
+      tenantId: { type: Schema.Types.ObjectId, required: true, index: true },
+      name: { type: String, required: true, trim: true },
+      kind: {
+        type: String,
+        enum: ["INTERNAL_API", "EXTERNAL_ENDPOINT", "DATABASE", "JOB", "INTEGRATION"],
+        required: true,
+        index: true,
+      },
+      url: { type: String },
+      host: { type: String },
+      projectId: { type: Schema.Types.ObjectId, index: true },
+      environmentId: { type: String },
+      integrationId: { type: Schema.Types.ObjectId },
+      dependsOn: { type: [Schema.Types.ObjectId], default: [] },
+      checkConfig: {
+        method: { type: String, enum: ["GET", "POST"], default: "GET" },
+        expectedStatus: { type: Number, default: 200 },
+        timeoutMs: { type: Number, default: 10_000 },
+      },
+      status: {
+        type: String,
+        enum: ["UP", "DEGRADED", "DOWN", "UNKNOWN"],
+        default: "UNKNOWN",
+        index: true,
+      },
+      consecutiveFailures: { type: Number, default: 0 },
+      lastCheckedAt: { type: Date },
+      lastLatencyMs: { type: Number },
+      lastError: { type: String },
+      enabled: { type: Boolean, default: true, index: true },
+    },
+    { timestamps: true },
+  ),
+);
+
+export const DependencyCheckModel = mongoose.model(
+  "DependencyCheck",
+  new Schema(
+    {
+      tenantId: { type: Schema.Types.ObjectId, required: true, index: true },
+      dependencyId: { type: Schema.Types.ObjectId, required: true, index: true },
+      status: { type: String, enum: ["UP", "DEGRADED", "DOWN", "UNKNOWN"], required: true },
+      httpStatus: { type: Number },
+      latencyMs: { type: Number },
+      error: { type: String },
+      checkedAt: { type: Date, required: true },
+      /** Retention boundary: checkedAt + retention at creation. */
+      expiresAt: { type: Date, index: { expireAfterSeconds: 0 } },
+    },
+    { timestamps: { createdAt: false, updatedAt: false } },
+  ),
+);
+DependencyCheckModel.schema.index({ dependencyId: 1, checkedAt: -1 });

@@ -12,7 +12,7 @@ import { requirePermission } from "./middleware/authorize";
 import { Db } from "./repos";
 import { TokenService } from "./security/tokens";
 import { EncryptedSecretStore } from "./security/secretStore";
-import { connectorRegistry, HttpClient } from "@premortem/connectors";
+import { connectorRegistry, createGuardedHttpClient, HttpClient } from "@premortem/connectors";
 import { AuditService } from "./services/auditService";
 import { AuthService } from "./services/authService";
 import { UserService } from "./services/userService";
@@ -23,6 +23,15 @@ import { PlatformService } from "./services/platformService";
 import { IntegrationService } from "./services/integrationService";
 import { PipelineService } from "./services/pipelineService";
 import { ExecutionService } from "./services/executionService";
+import { MonitoringService } from "./services/monitoringService";
+import { LogService } from "./services/logService";
+import { IncidentService } from "./services/incidentService";
+import { AlertService } from "./services/alertService";
+import { DependencyService } from "./services/dependencyService";
+import {
+  createDefaultTransport,
+  NotificationService,
+} from "./services/notificationService";
 import { EnqueueJob } from "./queue";
 import { createAuthRouter } from "./routes/auth";
 import { createUsersRouter } from "./routes/users";
@@ -36,6 +45,11 @@ import { createAuditRouter } from "./routes/audit";
 import { createSettingsRouter } from "./routes/settings";
 import { createMeRouter } from "./routes/me";
 import { createHealthRouter } from "./routes/health";
+import { createMonitoringRouter } from "./routes/monitoring";
+import { createLogsRouter } from "./routes/logs";
+import { createIncidentsRouter } from "./routes/incidents";
+import { createAlertsRouter } from "./routes/alerts";
+import { createDependenciesRouter } from "./routes/dependencies";
 import openapiDoc from "./swagger/openapi.json";
 
 export interface AppServices {
@@ -49,6 +63,12 @@ export interface AppServices {
   integrations: IntegrationService;
   pipelines: PipelineService;
   executions: ExecutionService;
+  monitoring: MonitoringService;
+  logs: LogService;
+  incidents: IncidentService;
+  alerts: AlertService;
+  dependencies: DependencyService;
+  notifications: NotificationService;
 }
 
 export interface AppDeps {
@@ -76,6 +96,22 @@ export function createApp(deps: AppDeps): { app: Express; services: AppServices 
     audit,
     deps.httpFactory,
   );
+  const incidentsService = new IncidentService(db, audit);
+  const notificationsService = new NotificationService(
+    db,
+    createDefaultTransport(
+      config.NOTIFICATION_WEBHOOK_URL
+        ? {
+            webhookUrl: config.NOTIFICATION_WEBHOOK_URL,
+            http: createGuardedHttpClient({
+              allowlist: [new URL(config.NOTIFICATION_WEBHOOK_URL).hostname],
+              allowLocalhost: !config.isProduction,
+              timeoutMs: 10_000,
+            }),
+          }
+        : {},
+    ),
+  );
   const services: AppServices = {
     audit,
     auth: new AuthService(db, tokens, config, audit),
@@ -87,6 +123,31 @@ export function createApp(deps: AppDeps): { app: Express; services: AppServices 
     integrations,
     pipelines: new PipelineService(db, audit),
     executions: new ExecutionService(db, integrations, audit, deps.enqueue),
+    monitoring: new MonitoringService(db, config.METRIC_RETENTION_DAYS),
+    logs: new LogService(db, config.LOG_RETENTION_DAYS),
+    incidents: incidentsService,
+    alerts: new AlertService(
+      db,
+      audit,
+      incidentsService,
+      notificationsService,
+      deps.enqueue,
+    ),
+    dependencies: new DependencyService(db, {
+      http: createGuardedHttpClient({
+        allowlist: config.DEPENDENCY_CHECK_ALLOWED_HOSTS.split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        allowLocalhost: !config.isProduction,
+        timeoutMs: config.DEPENDENCY_CHECK_TIMEOUT_MS,
+      }),
+      allowedHosts: config.DEPENDENCY_CHECK_ALLOWED_HOSTS.split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      allowLocalhost: !config.isProduction,
+      checkRetentionDays: config.DEPENDENCY_CHECK_RETENTION_DAYS,
+    }),
+    notifications: notificationsService,
   };
 
   const app = express();
@@ -168,6 +229,21 @@ export function createApp(deps: AppDeps): { app: Express; services: AppServices 
   app.use(
     "/api/v1",
     createExecutionsRouter({ executions: services.executions, audit }),
+  );
+  // Phase 6 — observability, incidents, dependencies and alerts
+  app.use(
+    "/api/v1/monitoring",
+    createMonitoringRouter({ monitoring: services.monitoring, audit }),
+  );
+  app.use("/api/v1/logs", createLogsRouter({ logs: services.logs, audit }));
+  app.use(
+    "/api/v1/incidents",
+    createIncidentsRouter({ incidents: services.incidents, audit }),
+  );
+  app.use("/api/v1/alerts", createAlertsRouter({ alerts: services.alerts, audit }));
+  app.use(
+    "/api/v1/dependencies",
+    createDependenciesRouter({ dependencies: services.dependencies, audit }),
   );
   app.use("/api/v1/audit", createAuditRouter({ audit }));
   app.use(

@@ -1,14 +1,22 @@
 import mongoose from "mongoose";
 import {
+  AlertRecord,
+  AlertRuleRecord,
   AuditRecord,
   ClassificationPolicyRecord,
   Db,
+  DependencyCheckRecord,
+  DependencyRecord,
   EnvironmentRecord,
+  IncidentRecord,
   IntegrationRecord,
   InviteRecord,
   ListResult,
+  LogEntryRecord,
   LoginAttemptRecord,
   MembershipRecord,
+  MonitoringEventRecord,
+  NotificationDeliveryRecord,
   PasswordResetRecord,
   PipelineExecutionRecord,
   PipelineRecord,
@@ -16,19 +24,28 @@ import {
   ProjectMembershipRecord,
   ProjectRecord,
   SecretRecord,
+  ServiceSnapshotRecord,
   SessionRecord,
   TenantRecord,
   UserRecord,
   WebhookEventRecord,
 } from "../repos";
 import {
+  AlertModel,
+  AlertRuleModel,
   AuditModel,
   ClassificationPolicyModel,
+  DependencyCheckModel,
+  DependencyModel,
   EnvironmentModel,
+  IncidentModel,
   IntegrationModel,
   InviteModel,
+  LogEntryModel,
   LoginAttemptModel,
   MembershipModel,
+  MonitoringEventModel,
+  NotificationDeliveryModel,
   PasswordResetModel,
   PipelineExecutionModel,
   PipelineModel,
@@ -36,6 +53,7 @@ import {
   ProjectMembershipModel,
   ProjectModel,
   SecretModel,
+  ServiceSnapshotModel,
   SessionModel,
   SystemStateModel,
   TenantModel,
@@ -333,6 +351,215 @@ function toWebhookEvent(doc: Doc): WebhookEventRecord {
     metadata: (o.metadata ?? undefined) as WebhookEventRecord["metadata"],
     createdAt: o.createdAt as Date,
     processedAt: o.processedAt as Date | undefined,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6 record mappers
+// ---------------------------------------------------------------------------
+
+function toMonitoringEvent(doc: Doc): MonitoringEventRecord {
+  const o = strip(doc) as Record<string, unknown>;
+  return {
+    id: rid(doc),
+    tenantId: String(o.tenantId),
+    projectId: String(o.projectId),
+    environmentId: o.environmentId as string | undefined,
+    service: o.service as string,
+    metric: o.metric as MonitoringEventRecord["metric"],
+    value: o.value as number,
+    unit: o.unit as string | undefined,
+    tags: o.tags as Record<string, string> | undefined,
+    source: o.source as MonitoringEventRecord["source"],
+    occurredAt: o.occurredAt as Date,
+    createdAt: o.createdAt as Date,
+    expiresAt: o.expiresAt as Date | undefined,
+  };
+}
+
+function toServiceSnapshot(doc: Doc): ServiceSnapshotRecord {
+  const o = strip(doc) as Record<string, unknown>;
+  return {
+    id: rid(doc),
+    tenantId: String(o.tenantId),
+    projectId: String(o.projectId),
+    environmentId: o.environmentId as string | undefined,
+    service: o.service as string,
+    status: o.status as ServiceSnapshotRecord["status"],
+    availabilityPercent: o.availabilityPercent as number | undefined,
+    errorRate: o.errorRate as number | undefined,
+    responseTimeP50Ms: o.responseTimeP50Ms as number | undefined,
+    lastEventAt: o.lastEventAt as Date,
+    updatedAt: o.updatedAt as Date,
+  };
+}
+
+function toLogEntry(doc: Doc): LogEntryRecord {
+  const o = strip(doc) as Record<string, unknown>;
+  return {
+    id: rid(doc),
+    tenantId: String(o.tenantId),
+    projectId: String(o.projectId),
+    environmentId: o.environmentId as string | undefined,
+    service: o.service as string,
+    severity: o.severity as LogEntryRecord["severity"],
+    message: o.message as string,
+    fields: o.fields as Record<string, unknown> | undefined,
+    requestId: o.requestId as string | undefined,
+    correlationId: o.correlationId as string | undefined,
+    source: o.source as string,
+    redacted: Boolean(o.redacted),
+    timestamp: o.timestamp as Date,
+    createdAt: o.createdAt as Date,
+    expiresAt: o.expiresAt as Date | undefined,
+  };
+}
+
+function toAlertRule(doc: Doc): AlertRuleRecord {
+  const o = strip(doc) as Record<string, unknown>;
+  return {
+    id: rid(doc),
+    tenantId: String(o.tenantId),
+    name: o.name as string,
+    description: o.description as string | undefined,
+    projectId: o.projectId ? String(o.projectId) : undefined,
+    environmentId: o.environmentId as string | undefined,
+    metric: o.metric as AlertRuleRecord["metric"],
+    operator: o.operator as AlertRuleRecord["operator"],
+    threshold: o.threshold as number,
+    windowSeconds: o.windowSeconds as number,
+    severity: o.severity as AlertRuleRecord["severity"],
+    enabled: Boolean(o.enabled),
+    autoCreateIncident: Boolean(o.autoCreateIncident),
+    notificationChannels: (o.notificationChannels ?? []) as AlertRuleRecord["notificationChannels"],
+    createdBy: String(o.createdBy),
+    createdAt: o.createdAt as Date,
+    updatedAt: o.updatedAt as Date,
+  };
+}
+
+function toAlert(doc: Doc): AlertRecord {
+  const o = strip(doc) as Record<string, unknown>;
+  return {
+    id: rid(doc),
+    tenantId: String(o.tenantId),
+    ruleId: String(o.ruleId),
+    projectId: o.projectId ? String(o.projectId) : undefined,
+    environmentId: o.environmentId as string | undefined,
+    severity: o.severity as AlertRecord["severity"],
+    status: o.status as AlertRecord["status"],
+    dedupKey: o.dedupKey as string,
+    summary: o.summary as string,
+    evaluationCount: o.evaluationCount as number,
+    firstFiredAt: o.firstFiredAt as Date,
+    lastFiredAt: o.lastFiredAt as Date,
+    resolvedAt: o.resolvedAt as Date | undefined,
+    acknowledgedBy: o.acknowledgedBy as string | undefined,
+    acknowledgedAt: o.acknowledgedAt as Date | undefined,
+    suppressUntil: o.suppressUntil as Date | undefined,
+    relatedIncidentId: o.relatedIncidentId ? String(o.relatedIncidentId) : undefined,
+    createdAt: o.createdAt as Date,
+    updatedAt: o.updatedAt as Date,
+  };
+}
+
+function toNotificationDelivery(doc: Doc): NotificationDeliveryRecord {
+  const o = strip(doc) as Record<string, unknown>;
+  return {
+    id: rid(doc),
+    tenantId: String(o.tenantId),
+    alertId: String(o.alertId),
+    channel: o.channel as NotificationDeliveryRecord["channel"],
+    status: o.status as NotificationDeliveryRecord["status"],
+    attempts: o.attempts as number,
+    lastError: o.lastError as string | undefined,
+    nextAttemptAt: o.nextAttemptAt as Date | undefined,
+    deliveredAt: o.deliveredAt as Date | undefined,
+    createdAt: o.createdAt as Date,
+    updatedAt: o.updatedAt as Date,
+  };
+}
+
+function toIncident(doc: Doc): IncidentRecord {
+  const o = strip(doc) as Record<string, unknown>;
+  const timeline = (o.timeline ?? []) as Record<string, unknown>[];
+  const rootCauses = (o.rootCauses ?? []) as Record<string, unknown>[];
+  return {
+    id: rid(doc),
+    tenantId: String(o.tenantId),
+    title: o.title as string,
+    description: o.description as string | undefined,
+    severity: o.severity as IncidentRecord["severity"],
+    priority: o.priority as IncidentRecord["priority"],
+    status: o.status as IncidentRecord["status"],
+    source: o.source as IncidentRecord["source"],
+    projectId: o.projectId ? String(o.projectId) : undefined,
+    environmentId: o.environmentId as string | undefined,
+    assigneeId: o.assigneeId ? String(o.assigneeId) : undefined,
+    createdBy: String(o.createdBy),
+    alertIds: ((o.alertIds ?? []) as unknown[]).map(String),
+    timeline: timeline.map((e) => ({
+      id: e.id as string,
+      type: e.type as IncidentRecord["timeline"][number]["type"],
+      actorEmail: e.actorEmail as string,
+      message: e.message as string,
+      metadata: e.metadata as IncidentRecord["timeline"][number]["metadata"],
+      createdAt: e.createdAt as Date,
+    })),
+    rootCauses: rootCauses.map((r) => ({
+      id: r.id as string,
+      title: r.title as string,
+      description: r.description as string,
+      type: r.type as IncidentRecord["rootCauses"][number]["type"],
+      evidence: (r.evidence ?? []) as IncidentRecord["rootCauses"][number]["evidence"],
+      createdBy: r.createdBy as string,
+      createdAt: r.createdAt as Date,
+      updatedAt: r.updatedAt as Date,
+    })),
+    resolvedAt: o.resolvedAt as Date | undefined,
+    closedAt: o.closedAt as Date | undefined,
+    createdAt: o.createdAt as Date,
+    updatedAt: o.updatedAt as Date,
+  };
+}
+
+function toDependency(doc: Doc): DependencyRecord {
+  const o = strip(doc) as Record<string, unknown>;
+  return {
+    id: rid(doc),
+    tenantId: String(o.tenantId),
+    name: o.name as string,
+    kind: o.kind as DependencyRecord["kind"],
+    url: o.url as string | undefined,
+    host: o.host as string | undefined,
+    projectId: o.projectId ? String(o.projectId) : undefined,
+    environmentId: o.environmentId as string | undefined,
+    integrationId: o.integrationId ? String(o.integrationId) : undefined,
+    dependsOn: ((o.dependsOn ?? []) as unknown[]).map(String),
+    checkConfig: (o.checkConfig ?? undefined) as DependencyRecord["checkConfig"],
+    status: o.status as DependencyRecord["status"],
+    consecutiveFailures: o.consecutiveFailures as number,
+    lastCheckedAt: o.lastCheckedAt as Date | undefined,
+    lastLatencyMs: o.lastLatencyMs as number | undefined,
+    lastError: o.lastError as string | undefined,
+    enabled: Boolean(o.enabled),
+    createdAt: o.createdAt as Date,
+    updatedAt: o.updatedAt as Date,
+  };
+}
+
+function toDependencyCheck(doc: Doc): DependencyCheckRecord {
+  const o = strip(doc) as Record<string, unknown>;
+  return {
+    id: rid(doc),
+    tenantId: String(o.tenantId),
+    dependencyId: String(o.dependencyId),
+    status: o.status as DependencyCheckRecord["status"],
+    httpStatus: o.httpStatus as number | undefined,
+    latencyMs: o.latencyMs as number | undefined,
+    error: o.error as string | undefined,
+    checkedAt: o.checkedAt as Date,
+    expiresAt: o.expiresAt as Date | undefined,
   };
 }
 
@@ -972,6 +1199,411 @@ export function createMongoDb(): Db {
       },
       countByIntegration: (integrationId) =>
         WebhookEventModel.countDocuments({ integrationId }).exec(),
+    },
+
+    monitoringEvents: {
+      insertMany: async (data) => {
+        const docs = await MonitoringEventModel.insertMany(
+          data.map((d) => ({ ...d })),
+          { ordered: false },
+        );
+        return docs.map((d) => toMonitoringEvent(d as Doc));
+      },
+      list: async (tenantId, opts, filters) => {
+        const filter: Record<string, unknown> = { tenantId };
+        if (filters.projectId) filter.projectId = filters.projectId;
+        if (filters.environmentId) filter.environmentId = filters.environmentId;
+        if (filters.service) filter.service = filters.service;
+        if (filters.metric) filter.metric = filters.metric;
+        if (filters.from || filters.to) {
+          const occurredAt: { $gte?: Date; $lte?: Date } = {};
+          if (filters.from) occurredAt.$gte = filters.from;
+          if (filters.to) occurredAt.$lte = filters.to;
+          filter.occurredAt = occurredAt;
+        }
+        const [docs, total] = await Promise.all([
+          MonitoringEventModel.find(filter)
+            .sort({ occurredAt: -1 })
+            .skip(opts.skip)
+            .limit(opts.limit)
+            .exec(),
+          MonitoringEventModel.countDocuments(filter).exec(),
+        ]);
+        return { items: docs.map(toMonitoringEvent), total };
+      },
+      aggregateWindow: async (tenantId, filters) => {
+        const filter: Record<string, unknown> = {
+          tenantId,
+          occurredAt: { $gte: filters.from, $lte: filters.to },
+        };
+        if (filters.projectId) filter.projectId = filters.projectId;
+        if (filters.environmentId) filter.environmentId = filters.environmentId;
+        if (filters.service) filter.service = filters.service;
+        if (filters.metric) filter.metric = filters.metric;
+        const rows = await MonitoringEventModel.aggregate<{
+          count: number;
+          sum: number;
+          min: number;
+          max: number;
+        }>([
+          { $match: filter },
+          {
+            $group: {
+              _id: null,
+              count: { $sum: 1 },
+              sum: { $sum: "$value" },
+              min: { $min: "$value" },
+              max: { $max: "$value" },
+            },
+          },
+        ]).exec();
+        const row = rows[0];
+        return row
+          ? { count: row.count, sum: row.sum, min: row.min, max: row.max }
+          : { count: 0, sum: 0, min: 0, max: 0 };
+      },
+      deleteOlderThan: async (before) => {
+        const res = await MonitoringEventModel.deleteMany({
+          occurredAt: { $lt: before },
+        }).exec();
+        return res.deletedCount;
+      },
+    },
+
+    serviceSnapshots: {
+      findByScope: async (tenantId, scope) => {
+        const filter: Record<string, unknown> = {
+          tenantId,
+          projectId: scope.projectId,
+          service: scope.service,
+        };
+        if (scope.environmentId) filter.environmentId = scope.environmentId;
+        else filter.environmentId = { $exists: false };
+        const doc = await ServiceSnapshotModel.findOne(filter).exec();
+        return doc ? toServiceSnapshot(doc) : null;
+      },
+      upsert: async (data) => {
+        const filter: Record<string, unknown> = {
+          tenantId: data.tenantId,
+          projectId: data.projectId,
+          service: data.service,
+        };
+        if (data.environmentId) filter.environmentId = data.environmentId;
+        else filter.environmentId = { $exists: false };
+        const doc = await ServiceSnapshotModel.findOneAndUpdate(
+          filter,
+          { $set: data },
+          { upsert: true, new: true },
+        ).exec();
+        return toServiceSnapshot(doc);
+      },
+      list: async (tenantId, filters) => {
+        const filter: Record<string, unknown> = { tenantId };
+        if (filters.projectId) filter.projectId = filters.projectId;
+        if (filters.environmentId) filter.environmentId = filters.environmentId;
+        if (filters.service) filter.service = filters.service;
+        if (filters.status) filter.status = filters.status;
+        const docs = await ServiceSnapshotModel.find(filter)
+          .sort({ service: 1 })
+          .exec();
+        return docs.map(toServiceSnapshot);
+      },
+      countByTenant: (tenantId) =>
+        ServiceSnapshotModel.countDocuments({ tenantId }).exec(),
+    },
+
+    logs: {
+      insertMany: async (data) => {
+        const docs = await LogEntryModel.insertMany(data, { ordered: false });
+        return docs.map((d) => toLogEntry(d as Doc));
+      },
+      search: async (tenantId, opts, filters) => {
+        const filter: Record<string, unknown> = { tenantId };
+        if (filters.projectId) filter.projectId = filters.projectId;
+        if (filters.environmentId) filter.environmentId = filters.environmentId;
+        if (filters.service) filter.service = filters.service;
+        if (filters.severity) filter.severity = filters.severity;
+        if (filters.requestId) filter.requestId = filters.requestId;
+        if (filters.correlationId) filter.correlationId = filters.correlationId;
+        if (filters.from || filters.to) {
+          const timestamp: { $gte?: Date; $lte?: Date } = {};
+          if (filters.from) timestamp.$gte = filters.from;
+          if (filters.to) timestamp.$lte = filters.to;
+          filter.timestamp = timestamp;
+        }
+        if (filters.q) {
+          filter.message = { $regex: escapeRegex(filters.q), $options: "i" };
+        }
+        const [docs, total] = await Promise.all([
+          LogEntryModel.find(filter)
+            .sort({ timestamp: -1 })
+            .skip(opts.skip)
+            .limit(opts.limit)
+            .exec(),
+          LogEntryModel.countDocuments(filter).exec(),
+        ]);
+        return { items: docs.map(toLogEntry), total };
+      },
+      findById: async (id) => {
+        if (!validId(id)) return null;
+        const doc = await LogEntryModel.findById(id).exec();
+        return doc ? toLogEntry(doc) : null;
+      },
+      findByTenantAndId: async (tenantId, id) => {
+        if (!validId(id)) return null;
+        const doc = await LogEntryModel.findOne({ _id: id, tenantId }).exec();
+        return doc ? toLogEntry(doc) : null;
+      },
+      listByRequestId: async (tenantId, requestId) => {
+        const docs = await LogEntryModel.find({ tenantId, requestId })
+          .sort({ timestamp: 1 })
+          .limit(200)
+          .exec();
+        return docs.map(toLogEntry);
+      },
+      countByTenant: (tenantId) => LogEntryModel.countDocuments({ tenantId }).exec(),
+      deleteOlderThan: async (before) => {
+        const res = await LogEntryModel.deleteMany({ timestamp: { $lt: before } }).exec();
+        return res.deletedCount;
+      },
+    },
+
+    alertRules: {
+      findByTenantAndId: async (tenantId, id) => {
+        if (!validId(id)) return null;
+        const doc = await AlertRuleModel.findOne({ _id: id, tenantId }).exec();
+        return doc ? toAlertRule(doc) : null;
+      },
+      create: async (data) => {
+        const doc = await AlertRuleModel.create(data);
+        return toAlertRule(doc);
+      },
+      update: async (id, data) => {
+        await AlertRuleModel.updateOne({ _id: id }, { $set: data }).exec();
+      },
+      remove: async (id) => {
+        await AlertRuleModel.deleteOne({ _id: id }).exec();
+      },
+      list: async (tenantId, opts, filters) => {
+        const filter: Record<string, unknown> = { tenantId };
+        if (filters.projectId) filter.projectId = filters.projectId;
+        if (filters.enabled !== undefined) filter.enabled = filters.enabled;
+        const [docs, total] = await Promise.all([
+          AlertRuleModel.find(filter)
+            .sort({ createdAt: -1 })
+            .skip(opts.skip)
+            .limit(opts.limit)
+            .exec(),
+          AlertRuleModel.countDocuments(filter).exec(),
+        ]);
+        return { items: docs.map(toAlertRule), total };
+      },
+      listEnabledByTenant: async (tenantId) => {
+        const docs = await AlertRuleModel.find({ tenantId, enabled: true }).exec();
+        return docs.map(toAlertRule);
+      },
+      listEnabledTenants: async () =>
+        (await AlertRuleModel.distinct("tenantId", { enabled: true }).exec()).map(String),
+      countByTenant: (tenantId) => AlertRuleModel.countDocuments({ tenantId }).exec(),
+    },
+
+    alerts: {
+      findByTenantAndId: async (tenantId, id) => {
+        if (!validId(id)) return null;
+        const doc = await AlertModel.findOne({ _id: id, tenantId }).exec();
+        return doc ? toAlert(doc) : null;
+      },
+      upsertByDedupKey: async (data) => {
+        const doc = await AlertModel.findOneAndUpdate(
+          { dedupKey: data.dedupKey },
+          {
+            $set: {
+              tenantId: data.tenantId,
+              ruleId: data.ruleId,
+              projectId: data.projectId ?? null,
+              environmentId: data.environmentId ?? null,
+              severity: data.severity,
+              summary: data.summary,
+              lastFiredAt: data.lastFiredAt,
+              suppressUntil: data.suppressUntil ?? null,
+            },
+            $setOnInsert: {
+              status: "FIRING",
+              evaluationCount: 1,
+              firstFiredAt: data.firstFiredAt,
+              acknowledgedBy: null,
+              acknowledgedAt: null,
+              resolvedAt: null,
+              relatedIncidentId: null,
+            },
+            $inc: { evaluationCount: 1 },
+          },
+          { upsert: true, new: true },
+        ).exec();
+        // $inc + upsert returns the post-update doc; detect creation via count.
+        const created = doc.evaluationCount === 1;
+        return { record: toAlert(doc), created };
+      },
+      update: async (id, data) => {
+        await AlertModel.updateOne({ _id: id }, { $set: data }).exec();
+      },
+      list: async (tenantId, opts, filters) => {
+        const filter: Record<string, unknown> = { tenantId };
+        if (filters.projectId) filter.projectId = filters.projectId;
+        if (filters.ruleId) filter.ruleId = filters.ruleId;
+        if (filters.statuses && filters.statuses.length > 0) {
+          filter.status = { $in: filters.statuses };
+        }
+        if (filters.severity) filter.severity = filters.severity;
+        const [docs, total] = await Promise.all([
+          AlertModel.find(filter)
+            .sort({ lastFiredAt: -1 })
+            .skip(opts.skip)
+            .limit(opts.limit)
+            .exec(),
+          AlertModel.countDocuments(filter).exec(),
+        ]);
+        return { items: docs.map(toAlert), total };
+      },
+      countActiveByTenant: (tenantId) =>
+        AlertModel.countDocuments({ tenantId, status: "FIRING" }).exec(),
+    },
+
+    notificationDeliveries: {
+      create: async (data) => {
+        const doc = await NotificationDeliveryModel.create(data);
+        return toNotificationDelivery(doc);
+      },
+      findByTenantAndId: async (tenantId, id) => {
+        if (!validId(id)) return null;
+        const doc = await NotificationDeliveryModel.findOne({
+          _id: id,
+          tenantId,
+        }).exec();
+        return doc ? toNotificationDelivery(doc) : null;
+      },
+      update: async (id, data) => {
+        await NotificationDeliveryModel.updateOne({ _id: id }, { $set: data }).exec();
+      },
+      listByAlert: async (alertId) => {
+        const docs = await NotificationDeliveryModel.find({ alertId })
+          .sort({ createdAt: -1 })
+          .exec();
+        return docs.map(toNotificationDelivery);
+      },
+      listPendingBefore: async (now) => {
+        const docs = await NotificationDeliveryModel.find({
+          status: { $in: ["PENDING", "RETRYING"] },
+          nextAttemptAt: { $lte: now },
+        }).limit(100).exec();
+        return docs.map(toNotificationDelivery);
+      },
+    },
+
+    incidents: {
+      findByTenantAndId: async (tenantId, id) => {
+        if (!validId(id)) return null;
+        const doc = await IncidentModel.findOne({ _id: id, tenantId }).exec();
+        return doc ? toIncident(doc) : null;
+      },
+      create: async (data) => {
+        const doc = await IncidentModel.create(data);
+        return toIncident(doc);
+      },
+      update: async (id, data) => {
+        await IncidentModel.updateOne({ _id: id }, { $set: data }).exec();
+      },
+      pushTimeline: async (id, event) => {
+        // Bounded history: keep the newest 500 timeline events per incident.
+        await IncidentModel.updateOne(
+          { _id: id },
+          { $push: { timeline: { $each: [event], $slice: -500 } } },
+        ).exec();
+      },
+      list: async (tenantId, opts, filters) => {
+        const filter: Record<string, unknown> = { tenantId };
+        if (filters.projectId) filter.projectId = filters.projectId;
+        if (filters.status) filter.status = filters.status;
+        if (filters.severity) filter.severity = filters.severity;
+        if (filters.source) filter.source = filters.source;
+        if (filters.q) {
+          filter.title = { $regex: escapeRegex(filters.q), $options: "i" };
+        }
+        const [docs, total] = await Promise.all([
+          IncidentModel.find(filter)
+            .sort({ createdAt: -1 })
+            .skip(opts.skip)
+            .limit(opts.limit)
+            .exec(),
+          IncidentModel.countDocuments(filter).exec(),
+        ]);
+        return { items: docs.map(toIncident), total };
+      },
+      countActiveByTenant: (tenantId) =>
+        IncidentModel.countDocuments({
+          tenantId,
+          status: { $in: ["OPEN", "ACKNOWLEDGED", "INVESTIGATING"] },
+        }).exec(),
+    },
+
+    dependencies: {
+      findByTenantAndId: async (tenantId, id) => {
+        if (!validId(id)) return null;
+        const doc = await DependencyModel.findOne({ _id: id, tenantId }).exec();
+        return doc ? toDependency(doc) : null;
+      },
+      create: async (data) => {
+        const doc = await DependencyModel.create(data);
+        return toDependency(doc);
+      },
+      update: async (id, data) => {
+        await DependencyModel.updateOne({ _id: id }, { $set: data }).exec();
+      },
+      remove: async (id) => {
+        await DependencyModel.deleteOne({ _id: id }).exec();
+      },
+      list: async (tenantId, opts, filters) => {
+        const filter: Record<string, unknown> = { tenantId };
+        if (filters.projectId) filter.projectId = filters.projectId;
+        if (filters.kind) filter.kind = filters.kind;
+        if (filters.status) filter.status = filters.status;
+        const [docs, total] = await Promise.all([
+          DependencyModel.find(filter)
+            .sort({ name: 1 })
+            .skip(opts.skip)
+            .limit(opts.limit)
+            .exec(),
+          DependencyModel.countDocuments(filter).exec(),
+        ]);
+        return { items: docs.map(toDependency), total };
+      },
+      listEnabledByTenant: async (tenantId) => {
+        const docs = await DependencyModel.find({ tenantId, enabled: true }).exec();
+        return docs.map(toDependency);
+      },
+      listEnabledTenants: async () =>
+        (await DependencyModel.distinct("tenantId", { enabled: true }).exec()).map(String),
+      countByTenant: (tenantId) => DependencyModel.countDocuments({ tenantId }).exec(),
+    },
+
+    dependencyChecks: {
+      create: async (data) => {
+        const doc = await DependencyCheckModel.create(data);
+        return toDependencyCheck(doc);
+      },
+      listByDependency: async (dependencyId, limit) => {
+        const docs = await DependencyCheckModel.find({ dependencyId })
+          .sort({ checkedAt: -1 })
+          .limit(limit)
+          .exec();
+        return docs.map(toDependencyCheck);
+      },
+      deleteOlderThan: async (before) => {
+        const res = await DependencyCheckModel.deleteMany({
+          checkedAt: { $lt: before },
+        }).exec();
+        return res.deletedCount;
+      },
     },
   };
 }

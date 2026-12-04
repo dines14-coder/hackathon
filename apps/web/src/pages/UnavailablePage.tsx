@@ -33,13 +33,6 @@ export const UNAVAILABLE_FEATURES: UnavailableFeature[] = [
       "Deployment tracking, approval workflows and production change visibility.",
   },
   {
-    path: "/incidents",
-    title: "Incidents",
-    phase: 6,
-    description:
-      "Incident intake, correlation and resolution tracking across environments.",
-  },
-  {
     path: "/reports",
     title: "Reports",
     phase: 7,
