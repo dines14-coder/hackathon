@@ -26,9 +26,5 @@ Thumbs.db
 # IDE
 .qoder/
 
-# Local clones of this repository (merge staging) — never committed
-/premortem-ai/
-/hackathon/
-
 # Tests
 *.tsbuildinfo

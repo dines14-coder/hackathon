@@ -15,11 +15,12 @@ Current status on this branch: **Phase 3 — Security Command Center** (incl. th
 
 ## What exists today
 
-### Monorepo
-- npm workspaces: `apps/api`, `apps/web`, `apps/worker`, `packages/shared`, `packages/connectors`, `packages/scanners`
-- Shared TypeScript base config; per-workspace tsconfigs; root scripts (`dev:*`, `test`, `test:integration`, `typecheck`)
-- Docker Compose stack (mongo, redis, api, worker, web) with health checks and Dockerfiles
-- `.env.example`, `README.md`, PowerShell dev/verify scripts
+### Repository layout (split deploy)
+- `backend/` — npm workspaces: `apps/api`, `apps/worker`, `packages/shared`, `packages/connectors`, `packages/scanners`
+- `frontend/` — npm workspaces: `apps/web`, `packages/shared` (local copy for the SPA)
+- Shared TypeScript base config per half; per-workspace tsconfigs; root scripts delegate to both halves (`dev:*`, `test`, `test:integration`, `typecheck`)
+- Docker Compose stacks: backend (mongo, redis, api, worker) and frontend (web/nginx) with health checks and Dockerfiles — deployable independently
+- `.env.example` per half, `README.md`, PowerShell dev/verify scripts
 
 ### API (`apps/api`)
 - Express + TypeScript, Pino logging, helmet, CORS, cookie-parser

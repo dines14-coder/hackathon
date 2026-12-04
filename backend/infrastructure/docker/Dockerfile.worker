@@ -1,4 +1,4 @@
-# Worker service image. Build from the monorepo root:
+# Worker service image. Build from the backend/ root:
 #   docker build -f infrastructure/docker/Dockerfile.worker -t premortem-worker .
 #
 # The scan worker is the ONLY place in the platform that runs scanner

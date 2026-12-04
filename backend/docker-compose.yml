@@ -1,0 +1,122 @@
+# ============================================================
+# Pre-Mortem AI — BACKEND development compose stack
+# (MongoDB + Redis + API + worker; the web app lives in ../frontend)
+#
+# Intended for local development only. Databases are bound to
+# 127.0.0.1 (never exposed on the host network) and containers
+# communicate over an internal bridge network. Database
+# authentication, required secrets and read-only root
+# filesystems are enforced by docker-compose.prod.yml.
+# ============================================================
+name: premortem-ai
+
+services:
+  mongo:
+    image: mongo:7.0
+    restart: unless-stopped
+    # Localhost-only: the database is never reachable from other hosts.
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    networks:
+      - premortem-net
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # Localhost-only: the database is never reachable from other hosts.
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    networks:
+      - premortem-net
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.api
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      # Development default: production fail-fast validation (strong secrets,
+      # Secure cookies, allowlisted CORS) is skipped for local work.
+      NODE_ENV: ${NODE_ENV:-development}
+      API_PORT: "4000"
+      MONGODB_URI: ${MONGODB_URI:-mongodb://mongo:27017/premortem}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_ACCESS_TTL_MINUTES: ${JWT_ACCESS_TTL_MINUTES:-15}
+      JWT_REFRESH_TTL_DAYS: ${JWT_REFRESH_TTL_DAYS:-30}
+      SECRET_ENCRYPTION_KEY: ${SECRET_ENCRYPTION_KEY}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      DEFAULT_TENANT_NAME: ${DEFAULT_TENANT_NAME:-Hemas}
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      BOOTSTRAP_TOKEN: ${BOOTSTRAP_TOKEN}
+      # Dev convenience: the first registered account becomes Super Admin.
+      ALLOW_FIRST_USER_REGISTRATION: ${ALLOW_FIRST_USER_REGISTRATION:-true}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - "127.0.0.1:4000:4000"
+    networks:
+      - premortem-net
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  worker:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.worker
+    restart: unless-stopped
+    depends_on:
+      mongo:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      WORKER_PORT: "4002"
+      MONGODB_URI: ${MONGODB_URI:-mongodb://mongo:27017/premortem}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - "127.0.0.1:4002:4002"
+    networks:
+      - premortem-net
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  premortem-net:
+    driver: bridge
+
+volumes:
+  mongo-data:
+  redis-data:

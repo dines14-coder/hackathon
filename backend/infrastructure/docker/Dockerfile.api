@@ -1,0 +1,26 @@
+# API service image. Build from the backend/ root:
+#   docker build -f infrastructure/docker/Dockerfile.api -t premortem-api .
+FROM node:20-alpine AS base
+WORKDIR /app
+
+# Install workspace dependencies (root + workspace manifests only, for caching).
+# All five manifests are copied so `npm ci` matches the backend lockfile exactly.
+COPY package.json package-lock.json ./
+COPY apps/api/package.json apps/api/package.json
+COPY apps/worker/package.json apps/worker/package.json
+COPY packages/shared/package.json packages/shared/package.json
+COPY packages/connectors/package.json packages/connectors/package.json
+COPY packages/scanners/package.json packages/scanners/package.json
+RUN npm ci --no-audit --no-fund --omit=dev
+
+# Only the sources the API imports at runtime (tsx runs TypeScript directly).
+COPY apps/api apps/api
+COPY packages/shared packages/shared
+COPY packages/connectors packages/connectors
+COPY tsconfig.base.json ./
+
+EXPOSE 4000
+ENV NODE_ENV=production
+# Run as the unprivileged node user (least privilege).
+USER node
+CMD ["npx", "tsx", "apps/api/src/index.ts"]
