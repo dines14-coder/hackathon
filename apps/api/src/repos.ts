@@ -1,19 +1,35 @@
 import {
+  AlertSeverity,
+  AlertStatus,
   AuditOutcome,
   BusinessCriticality,
   ClassificationRule,
   ConnectorCapability,
   ConnectorCategory,
+  DependencyKind,
   EnvironmentKind,
+  EvidenceKind,
   ExecutionStatus,
   ExecutionTrigger,
+  HealthStatus,
+  IncidentEventType,
+  IncidentPriority,
+  IncidentSeverity,
+  IncidentSource,
+  IncidentStatus,
   IntegrationStatus,
+  LogSeverity,
+  MonitoringMetric,
+  MonitoringSource,
+  NotificationChannel,
+  NotificationDeliveryStatus,
   PipelineDefinitionDTO,
   PipelineStageType,
   PipelineStatus,
   ProjectStatus,
   ProviderMode,
   Role,
+  RootCauseType,
   UserStatus,
   WebhookEventStatus,
 } from "@premortem/shared";
@@ -288,6 +304,207 @@ export interface WebhookEventRecord {
   metadata?: { repo?: string; branch?: string; commitSha?: string };
   createdAt: Date;
   processedAt?: Date;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6 — Observability, incidents, dependencies and alerts
+// ---------------------------------------------------------------------------
+
+/** Ingested application monitoring sample (append-only, TTL-retained). */
+export interface MonitoringEventRecord {
+  id: string;
+  tenantId: string;
+  projectId: string;
+  environmentId?: string;
+  service: string;
+  metric: MonitoringMetric;
+  value: number;
+  unit?: string;
+  tags?: Record<string, string>;
+  source: MonitoringSource;
+  /** Event time as reported by the producer (defaults to ingestion time). */
+  occurredAt: Date;
+  createdAt: Date;
+  /** TTL boundary (retention config) — internal, never exposed via DTOs. */
+  expiresAt?: Date;
+}
+
+/** Aggregated current health of one service (project/environment scoped). */
+export interface ServiceSnapshotRecord {
+  id: string;
+  tenantId: string;
+  projectId: string;
+  environmentId?: string;
+  service: string;
+  status: HealthStatus;
+  availabilityPercent?: number;
+  errorRate?: number;
+  responseTimeP50Ms?: number;
+  lastEventAt: Date;
+  updatedAt: Date;
+}
+
+/** Structured, redacted log entry (TTL-retained per retention policy). */
+export interface LogEntryRecord {
+  id: string;
+  tenantId: string;
+  projectId: string;
+  environmentId?: string;
+  service: string;
+  severity: LogSeverity;
+  message: string;
+  fields?: Record<string, unknown>;
+  requestId?: string;
+  correlationId?: string;
+  source: string;
+  /** True when sensitive content was redacted by the ingestion pipeline. */
+  redacted: boolean;
+  timestamp: Date;
+  createdAt: Date;
+  /** TTL boundary (retention config) — internal, never exposed via DTOs. */
+  expiresAt?: Date;
+}
+
+export interface AlertRuleRecord {
+  id: string;
+  tenantId: string;
+  name: string;
+  description?: string;
+  projectId?: string;
+  environmentId?: string;
+  metric: MonitoringMetric;
+  operator: "GT" | "GTE" | "LT" | "LTE";
+  threshold: number;
+  windowSeconds: number;
+  severity: AlertSeverity;
+  enabled: boolean;
+  autoCreateIncident: boolean;
+  notificationChannels: NotificationChannel[];
+  createdBy: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface AlertRecord {
+  id: string;
+  tenantId: string;
+  ruleId: string;
+  projectId?: string;
+  environmentId?: string;
+  severity: AlertSeverity;
+  status: AlertStatus;
+  /** Stable fingerprint (rule + scope + evaluation bucket) — unique index. */
+  dedupKey: string;
+  summary: string;
+  evaluationCount: number;
+  firstFiredAt: Date;
+  lastFiredAt: Date;
+  resolvedAt?: Date;
+  acknowledgedBy?: string;
+  acknowledgedAt?: Date;
+  suppressUntil?: Date;
+  relatedIncidentId?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface NotificationDeliveryRecord {
+  id: string;
+  tenantId: string;
+  alertId: string;
+  channel: NotificationChannel;
+  status: NotificationDeliveryStatus;
+  attempts: number;
+  lastError?: string;
+  nextAttemptAt?: Date;
+  deliveredAt?: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IncidentTimelineEvent {
+  id: string;
+  type: IncidentEventType;
+  actorEmail: string;
+  message: string;
+  metadata?: Record<string, string | number | boolean | undefined>;
+  createdAt: Date;
+}
+
+export interface IncidentEvidenceRef {
+  kind: EvidenceKind;
+  refId: string;
+  summary?: string;
+}
+
+export interface IncidentRootCauseRecord {
+  id: string;
+  title: string;
+  description: string;
+  type: RootCauseType;
+  evidence: IncidentEvidenceRef[];
+  createdBy: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IncidentRecord {
+  id: string;
+  tenantId: string;
+  title: string;
+  description?: string;
+  severity: IncidentSeverity;
+  priority: IncidentPriority;
+  status: IncidentStatus;
+  source: IncidentSource;
+  projectId?: string;
+  environmentId?: string;
+  assigneeId?: string;
+  createdBy: string;
+  /** Alert ids linked to this incident (auto-created or manually linked). */
+  alertIds: string[];
+  timeline: IncidentTimelineEvent[];
+  rootCauses: IncidentRootCauseRecord[];
+  resolvedAt?: Date;
+  closedAt?: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface DependencyRecord {
+  id: string;
+  tenantId: string;
+  name: string;
+  kind: DependencyKind;
+  url?: string;
+  host?: string;
+  projectId?: string;
+  environmentId?: string;
+  integrationId?: string;
+  /** Impact relationships: ids of dependencies that depend on this one. */
+  dependsOn: string[];
+  checkConfig?: { method: "GET" | "POST"; expectedStatus: number; timeoutMs: number };
+  status: HealthStatus;
+  consecutiveFailures: number;
+  lastCheckedAt?: Date;
+  lastLatencyMs?: number;
+  lastError?: string;
+  enabled: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface DependencyCheckRecord {
+  id: string;
+  tenantId: string;
+  dependencyId: string;
+  status: HealthStatus;
+  httpStatus?: number;
+  latencyMs?: number;
+  error?: string;
+  checkedAt: Date;
+  /** TTL boundary (retention config) — internal, never exposed via DTOs. */
+  expiresAt?: Date;
 }
 
 export interface ListOptions {
@@ -617,6 +834,176 @@ export interface WebhookEventRepo {
   countByIntegration(integrationId: string): Promise<number>;
 }
 
+// ---------------------------------------------------------------------------
+// Phase 6 — observability repositories
+// ---------------------------------------------------------------------------
+
+export interface MonitoringEventRepo {
+  insertMany(
+    data: Omit<MonitoringEventRecord, "id" | "createdAt">[],
+  ): Promise<MonitoringEventRecord[]>;
+  list(
+    tenantId: string,
+    opts: ListOptions,
+    filters: {
+      projectId?: string;
+      environmentId?: string;
+      service?: string;
+      metric?: MonitoringMetric;
+      from?: Date;
+      to?: Date;
+    },
+  ): Promise<ListResult<MonitoringEventRecord>>;
+  /** Aggregate helpers for alert evaluation (bounded by tenant + window). */
+  aggregateWindow(
+    tenantId: string,
+    filters: {
+      projectId?: string;
+      environmentId?: string;
+      service?: string;
+      metric?: MonitoringMetric;
+      from: Date;
+      to: Date;
+    },
+  ): Promise<{ count: number; sum: number; min: number; max: number }>;
+  deleteOlderThan(before: Date): Promise<number>;
+}
+
+export interface ServiceSnapshotRepo {
+  findByScope(
+    tenantId: string,
+    scope: { projectId: string; environmentId?: string; service: string },
+  ): Promise<ServiceSnapshotRecord | null>;
+  upsert(
+    data: Omit<ServiceSnapshotRecord, "id" | "updatedAt"> & { updatedAt?: Date },
+  ): Promise<ServiceSnapshotRecord>;
+  list(
+    tenantId: string,
+    filters: { projectId?: string; environmentId?: string; service?: string; status?: HealthStatus },
+  ): Promise<ServiceSnapshotRecord[]>;
+  countByTenant(tenantId: string): Promise<number>;
+}
+
+export interface LogRepo {
+  insertMany(data: Omit<LogEntryRecord, "id" | "createdAt">[]): Promise<LogEntryRecord[]>;
+  search(
+    tenantId: string,
+    opts: ListOptions,
+    filters: {
+      projectId?: string;
+      environmentId?: string;
+      service?: string;
+      severity?: LogSeverity;
+      from?: Date;
+      to?: Date;
+      requestId?: string;
+      correlationId?: string;
+      q?: string;
+    },
+  ): Promise<ListResult<LogEntryRecord>>;
+  findById(id: string): Promise<LogEntryRecord | null>;
+  findByTenantAndId(tenantId: string, id: string): Promise<LogEntryRecord | null>;
+  listByRequestId(tenantId: string, requestId: string): Promise<LogEntryRecord[]>;
+  countByTenant(tenantId: string): Promise<number>;
+  deleteOlderThan(before: Date): Promise<number>;
+}
+
+export interface AlertRuleRepo {
+  findByTenantAndId(tenantId: string, id: string): Promise<AlertRuleRecord | null>;
+  create(data: Omit<AlertRuleRecord, "id" | "createdAt" | "updatedAt">): Promise<AlertRuleRecord>;
+  update(
+    id: string,
+    data: Partial<Omit<AlertRuleRecord, "id" | "tenantId" | "createdAt">>,
+  ): Promise<void>;
+  remove(id: string): Promise<void>;
+  list(
+    tenantId: string,
+    opts: ListOptions,
+    filters: { projectId?: string; enabled?: boolean },
+  ): Promise<ListResult<AlertRuleRecord>>;
+  listEnabledByTenant(tenantId: string): Promise<AlertRuleRecord[]>;
+  /** Distinct tenants with at least one enabled rule (worker sweep). */
+  listEnabledTenants(): Promise<string[]>;
+  countByTenant(tenantId: string): Promise<number>;
+}
+
+export interface AlertRepo {
+  findByTenantAndId(tenantId: string, id: string): Promise<AlertRecord | null>;
+  /** Atomic upsert on the unique dedupKey — one firing alert per rule+scope+bucket. */
+  upsertByDedupKey(
+    data: Omit<AlertRecord, "id" | "createdAt" | "updatedAt">,
+  ): Promise<{ record: AlertRecord; created: boolean }>;
+  update(
+    id: string,
+    data: Partial<Omit<AlertRecord, "id" | "tenantId" | "ruleId" | "createdAt">>,
+  ): Promise<void>;
+  list(
+    tenantId: string,
+    opts: ListOptions,
+    filters: { projectId?: string; ruleId?: string; statuses?: AlertStatus[]; severity?: AlertSeverity },
+  ): Promise<ListResult<AlertRecord>>;
+  countActiveByTenant(tenantId: string): Promise<number>;
+}
+
+export interface NotificationDeliveryRepo {
+  create(data: Omit<NotificationDeliveryRecord, "id" | "createdAt" | "updatedAt">): Promise<NotificationDeliveryRecord>;
+  findByTenantAndId(tenantId: string, id: string): Promise<NotificationDeliveryRecord | null>;
+  update(
+    id: string,
+    data: Partial<Omit<NotificationDeliveryRecord, "id" | "tenantId" | "alertId" | "createdAt">>,
+  ): Promise<void>;
+  listByAlert(alertId: string): Promise<NotificationDeliveryRecord[]>;
+  listPendingBefore(now: Date): Promise<NotificationDeliveryRecord[]>;
+}
+
+export interface IncidentRepo {
+  findByTenantAndId(tenantId: string, id: string): Promise<IncidentRecord | null>;
+  create(data: Omit<IncidentRecord, "id" | "createdAt" | "updatedAt">): Promise<IncidentRecord>;
+  update(
+    id: string,
+    data: Partial<Omit<IncidentRecord, "id" | "tenantId" | "createdAt">>,
+  ): Promise<void>;
+  /** Appends a timeline event, keeping at most the newest MAX_TIMELINE entries. */
+  pushTimeline(id: string, event: IncidentTimelineEvent): Promise<void>;
+  list(
+    tenantId: string,
+    opts: ListOptions,
+    filters: {
+      projectId?: string;
+      status?: IncidentStatus;
+      severity?: IncidentSeverity;
+      source?: IncidentSource;
+      q?: string;
+    },
+  ): Promise<ListResult<IncidentRecord>>;
+  countActiveByTenant(tenantId: string): Promise<number>;
+}
+
+export interface DependencyRepo {
+  findByTenantAndId(tenantId: string, id: string): Promise<DependencyRecord | null>;
+  create(data: Omit<DependencyRecord, "id" | "createdAt" | "updatedAt">): Promise<DependencyRecord>;
+  update(
+    id: string,
+    data: Partial<Omit<DependencyRecord, "id" | "tenantId" | "createdAt">>,
+  ): Promise<void>;
+  remove(id: string): Promise<void>;
+  list(
+    tenantId: string,
+    opts: ListOptions,
+    filters: { projectId?: string; kind?: DependencyKind; status?: HealthStatus },
+  ): Promise<ListResult<DependencyRecord>>;
+  listEnabledByTenant(tenantId: string): Promise<DependencyRecord[]>;
+  /** Distinct tenants with at least one enabled dependency (worker sweep). */
+  listEnabledTenants(): Promise<string[]>;
+  countByTenant(tenantId: string): Promise<number>;
+}
+
+export interface DependencyCheckRepo {
+  create(data: Omit<DependencyCheckRecord, "id">): Promise<DependencyCheckRecord>;
+  listByDependency(dependencyId: string, limit: number): Promise<DependencyCheckRecord[]>;
+  deleteOlderThan(before: Date): Promise<number>;
+}
+
 /** The complete persistence surface required by the API. */
 export interface Db {
   tenants: TenantRepo;
@@ -638,4 +1025,13 @@ export interface Db {
   pipelineVersions: PipelineVersionRepo;
   pipelineExecutions: PipelineExecutionRepo;
   webhookEvents: WebhookEventRepo;
+  monitoringEvents: MonitoringEventRepo;
+  serviceSnapshots: ServiceSnapshotRepo;
+  logs: LogRepo;
+  alertRules: AlertRuleRepo;
+  alerts: AlertRepo;
+  notificationDeliveries: NotificationDeliveryRepo;
+  incidents: IncidentRepo;
+  dependencies: DependencyRepo;
+  dependencyChecks: DependencyCheckRepo;
 }

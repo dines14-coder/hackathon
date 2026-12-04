@@ -1,9 +1,12 @@
 import { Job, Worker } from "bullmq";
 import { QueueName } from "@premortem/shared";
 import {
+  AlertService,
+  DependencyService,
   EnqueueJob,
   ExecutionService,
   MAX_SYNC_POLLS,
+  NotificationService,
   WorkerSupport,
 } from "@premortem/api/worker-support";
 import { ConnectorError } from "@premortem/connectors";
@@ -31,6 +34,10 @@ export interface ProcessorSupport {
   db: WorkerSupport["db"];
   executions: ExecutionService;
   enqueue: EnqueueJob;
+  /** Phase 6 observability services (alert rules, dependency checks, notifications). */
+  alerts: AlertService;
+  dependencies: DependencyService;
+  notifications: NotificationService;
 }
 
 /**
@@ -118,10 +125,83 @@ export async function scmProcessingProcessor(
 }
 
 /**
- * Registers BullMQ workers for the queues that have real processors in
- * Phase 2: `ci-events` (execution sync) and `scm-processing` (webhook
- * ingestion + pipeline auto-trigger). All other queues remain declared but
- * idle until their Phase 2+ systems land.
+ * Alert-rule evaluation sweep: evaluates every enabled rule for one tenant,
+ * firing/resolving alerts, auto-creating incidents and routing notifications
+ * through the shared domain services. Rule-evaluation errors are data
+ * issues, not transient failures — log and continue; the next sweep retries
+ * naturally.
+ */
+export async function monitoringCorrelationProcessor(
+  support: ProcessorSupport,
+  job: Job,
+): Promise<void> {
+  const { tenantId } = job.data as { tenantId: string };
+  if (!tenantId) {
+    throw new Error(`invalid monitoring-correlation job ${job.id}: missing tenantId`);
+  }
+  try {
+    const results = await support.alerts.evaluateEnabledRules(tenantId);
+    getLogger().info(
+      { tenantId, rules: results.length, firing: results.filter((r) => r.firing).length },
+      "alert rules evaluated",
+    );
+  } catch (err) {
+    getLogger().warn(
+      { tenantId, err: err instanceof Error ? err.message : String(err) },
+      "alert rule evaluation failed",
+    );
+  }
+}
+
+/**
+ * Dependency health sweep: runs real checks for every enabled dependency of
+ * one tenant (guarded HTTP targets, integration status, honest UNKNOWN for
+ * sources without an authorized collector). Per-dependency failures are
+ * recorded on the check history inside the service — never rethrown.
+ */
+export async function dependencyCheckProcessor(
+  support: ProcessorSupport,
+  job: Job,
+): Promise<void> {
+  const { tenantId } = job.data as { tenantId: string };
+  if (!tenantId) {
+    throw new Error(`invalid dependency-checks job ${job.id}: missing tenantId`);
+  }
+  try {
+    const result = await support.dependencies.checkAll(tenantId);
+    getLogger().info({ tenantId, checked: result.checked, summary: result.summary }, "dependency sweep complete");
+  } catch (err) {
+    getLogger().warn(
+      { tenantId, err: err instanceof Error ? err.message : String(err) },
+      "dependency sweep failed",
+    );
+  }
+}
+
+/**
+ * Notification delivery attempt: one attempt per job. The service handles
+ * retry bookkeeping (attempt count, exponential nextAttemptAt, terminal
+ * FAILED) and swallows transport errors, so the processor only validates
+ * the payload.
+ */
+export async function notificationDeliveryProcessor(
+  support: ProcessorSupport,
+  job: Job,
+): Promise<void> {
+  const { tenantId, deliveryId } = job.data as { tenantId: string; deliveryId: string };
+  if (!tenantId || !deliveryId) {
+    throw new Error(`invalid notification-delivery job ${job.id}: missing tenantId/deliveryId`);
+  }
+  await support.notifications.deliver(tenantId, deliveryId);
+}
+
+/**
+ * Registers BullMQ workers for the queues that have real processors:
+ * Phase 2 — `ci-events` (execution sync) and `scm-processing` (webhook
+ * ingestion + pipeline auto-trigger). Phase 6 — `monitoring-correlation`
+ * (alert rule evaluation), `dependency-checks` (dependency health sweep)
+ * and `notification-delivery` (alert notification attempts). All other
+ * queues remain declared but idle until their source systems land.
  */
 export function registerProcessors(support: ProcessorSupport, redis: Redis): Worker[] {
   const workers: Worker[] = [];
@@ -138,6 +218,15 @@ export function registerProcessors(support: ProcessorSupport, redis: Redis): Wor
   workers.push(
     new Worker("ci-events", async (job) => ciEventsProcessor(support, job), options),
   );
+  workers.push(
+    new Worker("monitoring-correlation", async (job) => monitoringCorrelationProcessor(support, job), options),
+  );
+  workers.push(
+    new Worker("dependency-checks", async (job) => dependencyCheckProcessor(support, job), options),
+  );
+  workers.push(
+    new Worker("notification-delivery", async (job) => notificationDeliveryProcessor(support, job), options),
+  );
 
   for (const worker of workers) {
     worker.on("failed", (job, err) => {
@@ -150,7 +239,13 @@ export function registerProcessors(support: ProcessorSupport, redis: Redis): Wor
   return workers;
 }
 
-/** Queue names with a live processor in Phase 2 (for the health registry). */
+/** Queue names with a live processor (Phase 2 + Phase 6). */
 export function processedQueueNames(): QueueName[] {
-  return ["scm-processing", "ci-events"];
+  return [
+    "scm-processing",
+    "ci-events",
+    "monitoring-correlation",
+    "dependency-checks",
+    "notification-delivery",
+  ];
 }

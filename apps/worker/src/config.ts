@@ -27,6 +27,33 @@ const envSchema = z.object({
   LOG_LEVEL: z
     .enum(["fatal", "error", "warn", "info", "debug", "trace"])
     .default("info"),
+
+  // ---- Phase 6 — observability sweeps (alert rules, dependency checks,
+  // notification deliveries). Defaults match the API configuration. ----
+  /** Sweep cadence in seconds (min 5s to avoid hot loops). */
+  OBSERVABILITY_SWEEP_INTERVAL_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(5)
+    .max(3600)
+    .default(60),
+  /** Log retention in days (TTL boundary computed at ingestion). */
+  LOG_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
+  /** Monitoring-sample retention in days (TTL boundary). */
+  METRIC_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(90),
+  /** Dependency-check history retention in days (TTL boundary). */
+  DEPENDENCY_CHECK_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(90),
+  /** SSRF allowlist for dependency URL checks (comma-separated hostnames). */
+  DEPENDENCY_CHECK_ALLOWED_HOSTS: z.string().default("localhost,127.0.0.1"),
+  /** Per-check HTTP timeout for dependency URL checks. */
+  DEPENDENCY_CHECK_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(500)
+    .max(60_000)
+    .default(10_000),
+  /** Optional webhook URL for WEBHOOK notification deliveries. */
+  NOTIFICATION_WEBHOOK_URL: z.string().url().optional(),
 });
 
 export type WorkerConfig = z.infer<typeof envSchema> & {

@@ -233,3 +233,125 @@ export const WEBHOOK_EVENT_STATUSES = [
   "PROCESSED",
 ] as const;
 export type WebhookEventStatus = (typeof WEBHOOK_EVENT_STATUSES)[number];
+
+// ---------------------------------------------------------------------------
+// Phase 6 — Observability, incidents, dependencies and alerts
+// ---------------------------------------------------------------------------
+
+export const LOG_SEVERITIES = ["DEBUG", "INFO", "WARN", "ERROR", "FATAL"] as const;
+export type LogSeverity = (typeof LOG_SEVERITIES)[number];
+
+export const MONITORING_METRICS = [
+  "availability",
+  "healthcheck",
+  "responseTimeMs",
+  "errorCount",
+  "errorRate",
+  "cpuPercent",
+  "memoryPercent",
+  "requestsPerMinute",
+] as const;
+export type MonitoringMetric = (typeof MONITORING_METRICS)[number];
+
+/** Health-check metric value is interpreted as: 1 = UP, 0 = DOWN. */
+export const MONITORING_SOURCES = [
+  "PUSH",
+  "INTEGRATION",
+  "COLLECTOR",
+  "PLATFORM",
+] as const;
+export type MonitoringSource = (typeof MONITORING_SOURCES)[number];
+
+export const HEALTH_STATUSES = ["UP", "DEGRADED", "DOWN", "UNKNOWN"] as const;
+export type HealthStatus = (typeof HEALTH_STATUSES)[number];
+
+export const DEPENDENCY_KINDS = [
+  "INTERNAL_API",
+  "EXTERNAL_ENDPOINT",
+  "DATABASE",
+  "JOB",
+  "INTEGRATION",
+] as const;
+export type DependencyKind = (typeof DEPENDENCY_KINDS)[number];
+
+export const INCIDENT_STATUSES = [
+  "OPEN",
+  "ACKNOWLEDGED",
+  "INVESTIGATING",
+  "RESOLVED",
+  "CLOSED",
+] as const;
+export type IncidentStatus = (typeof INCIDENT_STATUSES)[number];
+
+export const INCIDENT_SEVERITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"] as const;
+export type IncidentSeverity = (typeof INCIDENT_SEVERITIES)[number];
+
+export const INCIDENT_PRIORITIES = ["P1", "P2", "P3", "P4"] as const;
+export type IncidentPriority = (typeof INCIDENT_PRIORITIES)[number];
+
+/** How an incident was created. */
+export const INCIDENT_SOURCES = ["MANUAL", "ALERT"] as const;
+export type IncidentSource = (typeof INCIDENT_SOURCES)[number];
+
+/** Incident timeline event types (embedded in the incident document). */
+export const INCIDENT_EVENT_TYPES = [
+  "CREATED",
+  "STATUS_CHANGED",
+  "ASSIGNED",
+  "COMMENT",
+  "EVIDENCE_ADDED",
+  "ROOT_CAUSE_ADDED",
+  "ROOT_CAUSE_UPDATED",
+  "LINKED_ALERT",
+  "RESOLVED",
+  "CLOSED",
+] as const;
+export type IncidentEventType = (typeof INCIDENT_EVENT_TYPES)[number];
+
+/** Root causes are either confirmed or still-unverified hypotheses. */
+export const ROOT_CAUSE_TYPES = ["CONFIRMED", "HYPOTHESIS"] as const;
+export type RootCauseType = (typeof ROOT_CAUSE_TYPES)[number];
+
+/** Evidence kinds an RCA entry or incident can reference. */
+export const EVIDENCE_KINDS = [
+  "LOG",
+  "MONITORING_EVENT",
+  "DEPENDENCY_CHECK",
+  "PIPELINE_EXECUTION",
+] as const;
+export type EvidenceKind = (typeof EVIDENCE_KINDS)[number];
+
+export const ALERT_SEVERITIES = ["INFO", "WARNING", "CRITICAL"] as const;
+export type AlertSeverity = (typeof ALERT_SEVERITIES)[number];
+
+export const ALERT_STATUSES = [
+  "FIRING",
+  "ACKNOWLEDGED",
+  "RESOLVED",
+  "SUPPRESSED",
+] as const;
+export type AlertStatus = (typeof ALERT_STATUSES)[number];
+
+/** Threshold comparison operators for alert rules. */
+export const ALERT_OPERATORS = ["GT", "GTE", "LT", "LTE"] as const;
+export type AlertOperator = (typeof ALERT_OPERATORS)[number];
+
+/** Notification channels a tenant can route alert notifications to. */
+export const NOTIFICATION_CHANNELS = ["PLATFORM", "EMAIL", "WEBHOOK"] as const;
+export type NotificationChannel = (typeof NOTIFICATION_CHANNELS)[number];
+
+export const NOTIFICATION_DELIVERY_STATUSES = [
+  "PENDING",
+  "SENT",
+  "FAILED",
+  "RETRYING",
+] as const;
+export type NotificationDeliveryStatus = (typeof NOTIFICATION_DELIVERY_STATUSES)[number];
+
+export const INCIDENT_TRANSITIONS: Record<IncidentStatus, IncidentStatus[]> = {
+  OPEN: ["ACKNOWLEDGED", "RESOLVED"],
+  ACKNOWLEDGED: ["INVESTIGATING", "RESOLVED"],
+  INVESTIGATING: ["RESOLVED", "ACKNOWLEDGED"],
+  RESOLVED: ["CLOSED"],
+  CLOSED: [],
+};

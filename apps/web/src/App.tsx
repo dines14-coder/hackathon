@@ -2,13 +2,19 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
 import { ProtectedRoute } from "./components/ProtectedRoute";
 import { AcceptInvite } from "./pages/AcceptInvite";
+import { Alerts } from "./pages/Alerts";
 import { Audit } from "./pages/Audit";
 import { Dashboard } from "./pages/Dashboard";
+import { Dependencies } from "./pages/Dependencies";
 import { Environments } from "./pages/Environments";
 import { ExecutionDetail } from "./pages/ExecutionDetail";
 import { ForgotPassword } from "./pages/ForgotPassword";
 import { Integrations } from "./pages/Integrations";
+import { Incidents } from "./pages/Incidents";
+import { IncidentDetail } from "./pages/IncidentDetail";
 import { Login } from "./pages/Login";
+import { Logs } from "./pages/Logs";
+import { Monitoring } from "./pages/Monitoring";
 import { NotFound } from "./pages/NotFound";
 import { PipelineDetail } from "./pages/PipelineDetail";
 import { PipelineRuns } from "./pages/PipelineRuns";
@@ -40,6 +46,12 @@ export default function App() {
           <Route path="/projects/:projectId" element={<ProjectDetail />} />
           <Route path="/environments" element={<Environments />} />
           <Route path="/integrations" element={<Integrations />} />
+          <Route path="/monitoring" element={<Monitoring />} />
+          <Route path="/logs" element={<Logs />} />
+          <Route path="/incidents" element={<Incidents />} />
+          <Route path="/incidents/:incidentId" element={<IncidentDetail />} />
+          <Route path="/alerts" element={<Alerts />} />
+          <Route path="/dependencies" element={<Dependencies />} />
           <Route path="/pipelines" element={<Pipelines />} />
           <Route path="/pipelines/:pipelineId" element={<PipelineDetail />} />
           <Route path="/pipelines/:pipelineId/runs" element={<PipelineRuns />} />

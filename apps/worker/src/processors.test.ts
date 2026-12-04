@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Job } from "bullmq";
 import {
+  AlertService,
+  DependencyService,
   EnqueueJob,
   ExecutionService,
+  NotificationService,
   WorkerSupport,
 } from "@premortem/api/worker-support";
 import { ConnectorError } from "@premortem/connectors";
@@ -10,6 +13,9 @@ import { WebhookEventStatus } from "@premortem/shared";
 import {
   CI_POLL_DELAY_MS,
   ciEventsProcessor,
+  dependencyCheckProcessor,
+  monitoringCorrelationProcessor,
+  notificationDeliveryProcessor,
   ProcessorSupport,
   processedQueueNames,
   scmProcessingProcessor,
@@ -26,6 +32,9 @@ type WebhookEventsRepo = WorkerSupport["db"]["webhookEvents"];
 function stubSupport(overrides: {
   webhookEvents?: Partial<WebhookEventsRepo>;
   executions?: Partial<ExecutionService>;
+  alerts?: Partial<AlertService>;
+  dependencies?: Partial<DependencyService>;
+  notifications?: Partial<NotificationService>;
 }): ProcessorSupport {
   return {
     db: {
@@ -41,6 +50,18 @@ function stubSupport(overrides: {
       ...overrides.executions,
     } as unknown as ExecutionService,
     enqueue: vi.fn() as unknown as EnqueueJob,
+    alerts: {
+      evaluateEnabledRules: vi.fn(),
+      ...overrides.alerts,
+    } as unknown as AlertService,
+    dependencies: {
+      checkAll: vi.fn(),
+      ...overrides.dependencies,
+    } as unknown as DependencyService,
+    notifications: {
+      deliver: vi.fn(),
+      ...overrides.notifications,
+    } as unknown as NotificationService,
   };
 }
 
@@ -209,8 +230,95 @@ describe("scmProcessingProcessor", () => {
   });
 });
 
+describe("monitoringCorrelationProcessor", () => {
+  it("evaluates every enabled alert rule for the tenant", async () => {
+    const evaluateEnabledRules = vi
+      .fn()
+      .mockResolvedValue([{ ruleId: "r1", firing: true, value: 3, samples: 2 }]);
+    const support = stubSupport({
+      alerts: { evaluateEnabledRules } as unknown as Partial<AlertService>,
+    });
+
+    await monitoringCorrelationProcessor(support, jobOf({ tenantId: "t1" }));
+    expect(evaluateEnabledRules).toHaveBeenCalledWith("t1");
+  });
+
+  it("swallows rule-evaluation errors (data issues, not transient)", async () => {
+    const support = stubSupport({
+      alerts: {
+        evaluateEnabledRules: vi.fn().mockRejectedValue(new Error("bad rule query")),
+      } as unknown as Partial<AlertService>,
+    });
+    await expect(
+      monitoringCorrelationProcessor(support, jobOf({ tenantId: "t1" })),
+    ).resolves.toBeUndefined();
+  });
+
+  it("rejects jobs missing the tenant payload", async () => {
+    const support = stubSupport({});
+    await expect(monitoringCorrelationProcessor(support, jobOf({}))).rejects.toThrow(/tenantId/);
+  });
+});
+
+describe("dependencyCheckProcessor", () => {
+  it("runs the dependency sweep for the tenant", async () => {
+    const checkAll = vi.fn().mockResolvedValue({
+      checked: 2,
+      outcomes: [],
+      summary: { UP: 2, DEGRADED: 0, DOWN: 0, UNKNOWN: 0 },
+    });
+    const support = stubSupport({
+      dependencies: { checkAll } as unknown as Partial<DependencyService>,
+    });
+
+    await dependencyCheckProcessor(support, jobOf({ tenantId: "t1" }));
+    expect(checkAll).toHaveBeenCalledWith("t1");
+  });
+
+  it("swallows sweep failures so the worker keeps running", async () => {
+    const support = stubSupport({
+      dependencies: {
+        checkAll: vi.fn().mockRejectedValue(new Error("mongo down")),
+      } as unknown as Partial<DependencyService>,
+    });
+    await expect(
+      dependencyCheckProcessor(support, jobOf({ tenantId: "t1" })),
+    ).resolves.toBeUndefined();
+  });
+
+  it("rejects jobs missing the tenant payload", async () => {
+    const support = stubSupport({});
+    await expect(dependencyCheckProcessor(support, jobOf({}))).rejects.toThrow(/tenantId/);
+  });
+});
+
+describe("notificationDeliveryProcessor", () => {
+  it("delivers one notification attempt", async () => {
+    const deliver = vi.fn().mockResolvedValue({ id: "d1", status: "SENT" });
+    const support = stubSupport({
+      notifications: { deliver } as unknown as Partial<NotificationService>,
+    });
+
+    await notificationDeliveryProcessor(support, jobOf({ tenantId: "t1", deliveryId: "d1" }));
+    expect(deliver).toHaveBeenCalledWith("t1", "d1");
+  });
+
+  it("rejects jobs missing the tenant-scoped payload", async () => {
+    const support = stubSupport({});
+    await expect(
+      notificationDeliveryProcessor(support, jobOf({ tenantId: "t1" })),
+    ).rejects.toThrow(/deliveryId/);
+  });
+});
+
 describe("processedQueueNames", () => {
-  it("lists exactly the Phase 2 wired queues", () => {
-    expect(processedQueueNames().sort()).toEqual(["ci-events", "scm-processing"]);
+  it("lists exactly the Phase 2 + Phase 6 wired queues", () => {
+    expect(processedQueueNames().sort()).toEqual([
+      "ci-events",
+      "dependency-checks",
+      "monitoring-correlation",
+      "notification-delivery",
+      "scm-processing",
+    ]);
   });
 });

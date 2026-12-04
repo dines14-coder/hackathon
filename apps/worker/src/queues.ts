@@ -11,12 +11,19 @@ export interface QueueRegistryEntry {
 /**
  * The full job-queue registry shared with the API via @premortem/shared.
  * Phase 2 wires the SCM webhook ingestion and CI execution sync processors;
- * the remaining queues stay declared until their source systems land.
+ * Phase 6 adds the observability processors (alert rule evaluation,
+ * dependency checks, notification delivery). The remaining queues stay
+ * declared until their source systems land.
  */
 export function queueRegistry(): QueueRegistryEntry[] {
   return QUEUE_NAMES.map((name) => ({
     name,
-    processor: name === "scm-processing" || name === "ci-events",
+    processor:
+      name === "scm-processing" ||
+      name === "ci-events" ||
+      name === "monitoring-correlation" ||
+      name === "dependency-checks" ||
+      name === "notification-delivery",
   }));
 }
 

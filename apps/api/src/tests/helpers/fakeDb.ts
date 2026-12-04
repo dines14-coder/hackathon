@@ -1,13 +1,21 @@
 import { ClassificationRule } from "@premortem/shared";
 import {
+  AlertRecord,
+  AlertRuleRecord,
   AuditRecord,
   Db,
+  DependencyCheckRecord,
+  DependencyRecord,
   EnvironmentRecord,
+  IncidentRecord,
   IntegrationRecord,
   InviteRecord,
   ListResult,
+  LogEntryRecord,
   LoginAttemptRecord,
   MembershipRecord,
+  MonitoringEventRecord,
+  NotificationDeliveryRecord,
   PasswordResetRecord,
   PipelineExecutionRecord,
   PipelineRecord,
@@ -15,6 +23,7 @@ import {
   ProjectMembershipRecord,
   ProjectRecord,
   SecretRecord,
+  ServiceSnapshotRecord,
   SessionRecord,
   TenantRecord,
   UserRecord,
@@ -53,6 +62,15 @@ export function createFakeDb(): Db {
   const pipelineExecutions = new Map<string, PipelineExecutionRecord>();
   const webhookEvents = new Map<string, WebhookEventRecord>();
   const webhookDeliveryKeys = new Set<string>();
+  const monitoringEvents = new Map<string, MonitoringEventRecord>();
+  const serviceSnapshots = new Map<string, ServiceSnapshotRecord>();
+  const logs = new Map<string, LogEntryRecord>();
+  const alertRules = new Map<string, AlertRuleRecord>();
+  const alerts = new Map<string, AlertRecord>();
+  const notificationDeliveries = new Map<string, NotificationDeliveryRecord>();
+  const incidents = new Map<string, IncidentRecord>();
+  const dependencies = new Map<string, DependencyRecord>();
+  const dependencyChecks = new Map<string, DependencyCheckRecord>();
 
   const list = <T>(
     items: T[],
@@ -744,6 +762,370 @@ export function createFakeDb(): Db {
         ),
       countByIntegration: async (integrationId) =>
         [...webhookEvents.values()].filter((e) => e.integrationId === integrationId).length,
+    },
+
+    monitoringEvents: {
+      insertMany: async (data) => {
+        const recs = data.map((d) => {
+          const rec: MonitoringEventRecord = {
+            ...d,
+            id: nextId("metric"),
+            createdAt: new Date(),
+          };
+          monitoringEvents.set(rec.id, rec);
+          return rec;
+        });
+        return recs;
+      },
+      list: async (tenantId, opts, filters) => {
+        const filtered = [...monitoringEvents.values()].filter(
+          (e) =>
+            e.tenantId === tenantId &&
+            (!filters.projectId || e.projectId === filters.projectId) &&
+            (!filters.environmentId || e.environmentId === filters.environmentId) &&
+            (!filters.service || e.service === filters.service) &&
+            (!filters.metric || e.metric === filters.metric) &&
+            (!filters.from || e.occurredAt.getTime() >= filters.from.getTime()) &&
+            (!filters.to || e.occurredAt.getTime() <= filters.to.getTime()),
+        );
+        return list(filtered, opts, (a, b) => b.occurredAt.getTime() - a.occurredAt.getTime());
+      },
+      aggregateWindow: async (tenantId, filters) => {
+        const values = [...monitoringEvents.values()]
+          .filter(
+            (e) =>
+              e.tenantId === tenantId &&
+              (!filters.projectId || e.projectId === filters.projectId) &&
+              (!filters.environmentId || e.environmentId === filters.environmentId) &&
+              (!filters.service || e.service === filters.service) &&
+              (!filters.metric || e.metric === filters.metric) &&
+              e.occurredAt.getTime() >= filters.from.getTime() &&
+              e.occurredAt.getTime() <= filters.to.getTime(),
+          )
+          .map((e) => e.value);
+        return {
+          count: values.length,
+          sum: values.reduce((a, b) => a + b, 0),
+          min: values.length ? Math.min(...values) : 0,
+          max: values.length ? Math.max(...values) : 0,
+        };
+      },
+      deleteOlderThan: async (before) => {
+        let n = 0;
+        for (const [id, e] of monitoringEvents) {
+          if ((e.expiresAt ?? e.occurredAt).getTime() < before.getTime()) {
+            monitoringEvents.delete(id);
+            n++;
+          }
+        }
+        return n;
+      },
+    },
+
+    serviceSnapshots: {
+      findByScope: async (tenantId, scope) =>
+        serviceSnapshots.get(
+          `${tenantId}|${scope.projectId}|${scope.environmentId ?? ""}|${scope.service}`,
+        ) ?? null,
+      upsert: async (data) => {
+        const key = `${data.tenantId}|${data.projectId}|${data.environmentId ?? ""}|${data.service}`;
+        const existing = serviceSnapshots.get(key);
+        const rec: ServiceSnapshotRecord = {
+          id: existing?.id ?? nextId("snapshot"),
+          ...data,
+          updatedAt: data.updatedAt ?? new Date(),
+        };
+        serviceSnapshots.set(key, rec);
+        return rec;
+      },
+      list: async (tenantId, filters) =>
+        [...serviceSnapshots.values()].filter(
+          (s) =>
+            s.tenantId === tenantId &&
+            (!filters.projectId || s.projectId === filters.projectId) &&
+            (!filters.environmentId || s.environmentId === filters.environmentId) &&
+            (!filters.service || s.service === filters.service) &&
+            (!filters.status || s.status === filters.status),
+        ),
+      countByTenant: async (tenantId) =>
+        [...serviceSnapshots.values()].filter((s) => s.tenantId === tenantId).length,
+    },
+
+    logs: {
+      insertMany: async (data) => {
+        const recs = data.map((d) => {
+          const rec: LogEntryRecord = {
+            ...d,
+            id: nextId("log"),
+            createdAt: new Date(),
+          };
+          logs.set(rec.id, rec);
+          return rec;
+        });
+        return recs;
+      },
+      search: async (tenantId, opts, filters) => {
+        const filtered = [...logs.values()].filter(
+          (e) =>
+            e.tenantId === tenantId &&
+            (!filters.projectId || e.projectId === filters.projectId) &&
+            (!filters.environmentId || e.environmentId === filters.environmentId) &&
+            (!filters.service || e.service === filters.service) &&
+            (!filters.severity || e.severity === filters.severity) &&
+            (!filters.from || e.timestamp.getTime() >= filters.from.getTime()) &&
+            (!filters.to || e.timestamp.getTime() <= filters.to.getTime()) &&
+            (!filters.requestId || e.requestId === filters.requestId) &&
+            (!filters.correlationId || e.correlationId === filters.correlationId) &&
+            (!filters.q || e.message.toLowerCase().includes(filters.q.toLowerCase())),
+        );
+        return list(filtered, opts, (a, b) => b.timestamp.getTime() - a.timestamp.getTime());
+      },
+      findById: async (id) => logs.get(id) ?? null,
+      findByTenantAndId: async (tenantId, id) => {
+        const rec = logs.get(id);
+        return rec && rec.tenantId === tenantId ? rec : null;
+      },
+      listByRequestId: async (tenantId, requestId) =>
+        [...logs.values()]
+          .filter((e) => e.tenantId === tenantId && e.requestId === requestId)
+          .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime()),
+      countByTenant: async (tenantId) =>
+        [...logs.values()].filter((e) => e.tenantId === tenantId).length,
+      deleteOlderThan: async (before) => {
+        let n = 0;
+        for (const [id, e] of logs) {
+          if ((e.expiresAt ?? e.timestamp).getTime() < before.getTime()) {
+            logs.delete(id);
+            n++;
+          }
+        }
+        return n;
+      },
+    },
+
+    alertRules: {
+      findByTenantAndId: async (tenantId, id) => {
+        const rec = alertRules.get(id);
+        return rec && rec.tenantId === tenantId ? rec : null;
+      },
+      create: async (data) => {
+        const rec: AlertRuleRecord = {
+          ...data,
+          id: nextId("alertrule"),
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        alertRules.set(rec.id, rec);
+        return rec;
+      },
+      update: async (id, data) => {
+        const rec = alertRules.get(id);
+        if (rec) Object.assign(rec, data, { updatedAt: new Date() });
+      },
+      remove: async (id) => {
+        alertRules.delete(id);
+      },
+      list: async (tenantId, opts, filters) => {
+        const filtered = [...alertRules.values()].filter(
+          (r) =>
+            r.tenantId === tenantId &&
+            (!filters.projectId || r.projectId === filters.projectId) &&
+            (filters.enabled === undefined || r.enabled === filters.enabled),
+        );
+        return list(filtered, opts, (a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      },
+      listEnabledByTenant: async (tenantId) =>
+        [...alertRules.values()].filter((r) => r.tenantId === tenantId && r.enabled),
+      listEnabledTenants: async () =>
+        [...new Set(
+          [...alertRules.values()].filter((r) => r.enabled).map((r) => r.tenantId),
+        )],
+      countByTenant: async (tenantId) =>
+        [...alertRules.values()].filter((r) => r.tenantId === tenantId).length,
+    },
+
+    alerts: {
+      findByTenantAndId: async (tenantId, id) => {
+        const rec = alerts.get(id);
+        return rec && rec.tenantId === tenantId ? rec : null;
+      },
+      upsertByDedupKey: async (data) => {
+        const existing = [...alerts.values()].find((a) => a.dedupKey === data.dedupKey);
+        if (existing) {
+          existing.severity = data.severity;
+          existing.summary = data.summary;
+          existing.lastFiredAt = data.lastFiredAt;
+          if (data.suppressUntil !== undefined) existing.suppressUntil = data.suppressUntil;
+          existing.evaluationCount += 1;
+          existing.updatedAt = new Date();
+          return { record: existing, created: false };
+        }
+        const rec: AlertRecord = {
+          ...data,
+          id: nextId("alert"),
+          evaluationCount: 1,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        alerts.set(rec.id, rec);
+        return { record: rec, created: true };
+      },
+      update: async (id, data) => {
+        const rec = alerts.get(id);
+        if (rec) Object.assign(rec, data, { updatedAt: new Date() });
+      },
+      list: async (tenantId, opts, filters) => {
+        const filtered = [...alerts.values()].filter(
+          (a) =>
+            a.tenantId === tenantId &&
+            (!filters.projectId || a.projectId === filters.projectId) &&
+            (!filters.ruleId || a.ruleId === filters.ruleId) &&
+            (!filters.statuses || filters.statuses.length === 0 || filters.statuses.includes(a.status)) &&
+            (!filters.severity || a.severity === filters.severity),
+        );
+        return list(filtered, opts, (a, b) => b.lastFiredAt.getTime() - a.lastFiredAt.getTime());
+      },
+      countActiveByTenant: async (tenantId) =>
+        [...alerts.values()].filter(
+          (a) => a.tenantId === tenantId && a.status === "FIRING",
+        ).length,
+    },
+
+    notificationDeliveries: {
+      create: async (data) => {
+        const rec: NotificationDeliveryRecord = {
+          ...data,
+          id: nextId("delivery"),
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        notificationDeliveries.set(rec.id, rec);
+        return rec;
+      },
+      findByTenantAndId: async (tenantId, id) => {
+        const rec = notificationDeliveries.get(id);
+        return rec && rec.tenantId === tenantId ? rec : null;
+      },
+      update: async (id, data) => {
+        const rec = notificationDeliveries.get(id);
+        if (rec) Object.assign(rec, data, { updatedAt: new Date() });
+      },
+      listByAlert: async (alertId) =>
+        [...notificationDeliveries.values()]
+          .filter((d) => d.alertId === alertId)
+          .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()),
+      listPendingBefore: async (now) =>
+        [...notificationDeliveries.values()].filter(
+          (d) =>
+            (d.status === "PENDING" || d.status === "RETRYING") &&
+            (d.nextAttemptAt === undefined || d.nextAttemptAt.getTime() <= now.getTime()),
+        ),
+    },
+
+    incidents: {
+      findByTenantAndId: async (tenantId, id) => {
+        const rec = incidents.get(id);
+        return rec && rec.tenantId === tenantId ? rec : null;
+      },
+      create: async (data) => {
+        const rec: IncidentRecord = {
+          ...data,
+          id: nextId("incident"),
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        incidents.set(rec.id, rec);
+        return rec;
+      },
+      update: async (id, data) => {
+        const rec = incidents.get(id);
+        if (rec) Object.assign(rec, data, { updatedAt: new Date() });
+      },
+      pushTimeline: async (id, event) => {
+        const rec = incidents.get(id);
+        if (rec) rec.timeline = [...rec.timeline, event].slice(-500);
+      },
+      list: async (tenantId, opts, filters) => {
+        const filtered = [...incidents.values()].filter(
+          (i) =>
+            i.tenantId === tenantId &&
+            (!filters.projectId || i.projectId === filters.projectId) &&
+            (!filters.status || i.status === filters.status) &&
+            (!filters.severity || i.severity === filters.severity) &&
+            (!filters.source || i.source === filters.source) &&
+            (!filters.q || i.title.toLowerCase().includes(filters.q.toLowerCase())),
+        );
+        return list(filtered, opts, (a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      },
+      countActiveByTenant: async (tenantId) =>
+        [...incidents.values()].filter(
+          (i) => i.tenantId === tenantId && i.status !== "RESOLVED" && i.status !== "CLOSED",
+        ).length,
+    },
+
+    dependencies: {
+      findByTenantAndId: async (tenantId, id) => {
+        const rec = dependencies.get(id);
+        return rec && rec.tenantId === tenantId ? rec : null;
+      },
+      create: async (data) => {
+        const rec: DependencyRecord = {
+          ...data,
+          id: nextId("dependency"),
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        };
+        dependencies.set(rec.id, rec);
+        return rec;
+      },
+      update: async (id, data) => {
+        const rec = dependencies.get(id);
+        if (rec) Object.assign(rec, data, { updatedAt: new Date() });
+      },
+      remove: async (id) => {
+        dependencies.delete(id);
+      },
+      list: async (tenantId, opts, filters) => {
+        const filtered = [...dependencies.values()].filter(
+          (d) =>
+            d.tenantId === tenantId &&
+            (!filters.projectId || d.projectId === filters.projectId) &&
+            (!filters.kind || d.kind === filters.kind) &&
+            (!filters.status || d.status === filters.status),
+        );
+        return list(filtered, opts, (a, b) => a.name.localeCompare(b.name));
+      },
+      listEnabledByTenant: async (tenantId) =>
+        [...dependencies.values()].filter((d) => d.tenantId === tenantId && d.enabled),
+      listEnabledTenants: async () =>
+        [...new Set(
+          [...dependencies.values()].filter((d) => d.enabled).map((d) => d.tenantId),
+        )],
+      countByTenant: async (tenantId) =>
+        [...dependencies.values()].filter((d) => d.tenantId === tenantId).length,
+    },
+
+    dependencyChecks: {
+      create: async (data) => {
+        const rec: DependencyCheckRecord = { ...data, id: nextId("depcheck") };
+        dependencyChecks.set(rec.id, rec);
+        return rec;
+      },
+      listByDependency: async (dependencyId, limit) =>
+        [...dependencyChecks.values()]
+          .filter((c) => c.dependencyId === dependencyId)
+          .sort((a, b) => b.checkedAt.getTime() - a.checkedAt.getTime())
+          .slice(0, limit),
+      deleteOlderThan: async (before) => {
+        let n = 0;
+        for (const [id, c] of dependencyChecks) {
+          if ((c.expiresAt ?? c.checkedAt).getTime() < before.getTime()) {
+            dependencyChecks.delete(id);
+            n++;
+          }
+        }
+        return n;
+      },
     },
   };
 }
