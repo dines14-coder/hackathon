@@ -16,5 +16,5 @@
     "test": "npm test --prefix backend && npm test --prefix frontend",
     "test:integration": "npm run test:integration --prefix backend",
     "typecheck": "npm run typecheck --prefix backend && npm run typecheck --prefix frontend"
-  }
+  } 
 }
