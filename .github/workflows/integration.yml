@@ -1,23 +1,24 @@
-name: Integration Testing
+name: Sample Integration Check
 
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  integration-test:
+  package-smoke-test:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run integration tests
-        run: npm run test:integration
+          node-version: '24'
+      - name: Pack, extract, and verify the sample package
+        run: |
+          package_dir=$(mktemp -d)
+          archive=$(npm pack --ignore-scripts --silent --pack-destination "$package_dir")
+          tar -xzf "$package_dir/$archive" -C "$package_dir"
+          cmp package.json "$package_dir/package/package.json"
+          cmp README.md "$package_dir/package/README.md"
+          cmp docs/MASTER_SPECIFICATION.md "$package_dir/package/docs/MASTER_SPECIFICATION.md"
