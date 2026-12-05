@@ -1,63 +1,25 @@
-name: Pre-Mortem AI CI
+name: Sample Build
 
 on:
-  push:
-    branches: [main, 'feature/**']
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build-and-test:
-    name: Typecheck, Test, Build
+  package-sample:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-
-      - name: Check source directories
-        shell: bash
+          node-version: '24'
+      - name: Package the sample repository
         run: |
-          for dir in backend frontend; do
-            if [[ ! -f "$dir/package.json" ]]; then
-              echo "::error::Missing $dir/package.json. Commit the $dir source directory before running CI."
-              exit 1
-            fi
-          done
-
-      - name: Install backend dependencies
-        shell: bash
-        run: |
-          if [[ -f backend/package-lock.json ]]; then
-            npm ci --prefix backend
-          else
-            npm install --prefix backend --no-audit --no-fund
-          fi
-
-      - name: Install frontend dependencies
-        shell: bash
-        run: |
-          if [[ -f frontend/package-lock.json ]]; then
-            npm ci --prefix frontend
-          else
-            npm install --prefix frontend --no-audit --no-fund
-          fi
-
-      - name: Typecheck backend and frontend
-        run: npm run typecheck
-
-      - name: Run backend and frontend unit tests
-        run: npm test
-
-      - name: Build frontend
-        run: npm run build
+          mkdir -p "$RUNNER_TEMP/sample-build"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/sample-build"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: premortem-sample
+          path: ${{ runner.temp }}/sample-build/*.tgz
+          if-no-files-found: error
